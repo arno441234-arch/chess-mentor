@@ -1021,6 +1021,28 @@ async function enter(u, name) {
   if (nm && !S.name) S.name = nm;
   chips(); go('home');
   await pullDb();
+  importFromLink();
+}
+window.addEventListener('hashchange', () => { if (user) importFromLink(); });
+// Перенос прогресса ссылкой вида #import=<base64>: добавляет пройденное, ничего не стирает.
+function importFromLink() {
+  const m = /^#import=([A-Za-z0-9_-]+)$/.exec(location.hash || '');
+  if (!m) return;
+  history.replaceState(null, '', location.pathname + location.search);
+  let d;
+  try {
+    const b = atob(m[1].replace(/-/g, '+').replace(/_/g, '/'));
+    d = JSON.parse(decodeURIComponent(Array.from(b, c => '%' + c.charCodeAt(0).toString(16).padStart(2, '0')).join('')));
+  } catch (e) { alert('Ссылка для переноса повреждена.'); return; }
+  const pick = { ts: 0, placed: !!d.placed, known: {}, les: {}, days: {}, rep: {}, games: d.games || {}, puz: +d.puz || 0 };
+  for (const [k, v] of Object.entries(d.known || {})) if (/^\w+$/.test(k)) pick.known[k] = !!v;
+  for (const [k, v] of Object.entries(d.les || {})) if (/^\w+$/.test(k) && v) pick.les[k] = { done: !!v.done, stars: Math.min(5, +v.stars || 0), at: String(v.at || '').slice(0, 10) };
+  for (const [k, v] of Object.entries(d.days || {})) if (/^\d{4}-\d\d-\d\d$/.test(k)) pick.days[k] = +v || 0;
+  const before = Object.values(S.les || {}).filter(x => x.done).length;
+  S = mergeProgress(S, pick); save();
+  const after = Object.values(S.les || {}).filter(x => x.done).length;
+  go('home');
+  alert('Прогресс перенесён: пройдено уроков — ' + after + (after > before ? ' (добавлено ' + (after - before) + ')' : '') + '.');
 }
 async function boot() {
   if (!sb) {
