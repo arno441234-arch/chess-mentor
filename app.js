@@ -49,6 +49,40 @@ async function pullDb() {
     if (syncState === 'err') pushDb();
   } catch (e) { setSync('err'); }
 }
+// ============ журнал действий ============
+// Каждое действие ребёнка — строка в таблице events. По ним видно трудные задания и ошибки сайта.
+let LOGKEY = 'chessMentorLog', logQ = [], logBusy = false, taps = [];
+function loadLog() { try { logQ = JSON.parse(localStorage.getItem(LOGKEY) || '[]'); } catch (e) { logQ = []; } }
+function keepLog() { if (logQ.length > 1500) logQ = logQ.slice(-1500); try { localStorage.setItem(LOGKEY, JSON.stringify(logQ)); } catch (e) {} }
+function track(type, data) {
+  if (!user) return;
+  const d = Object.assign({ v: view }, data || {});
+  for (const k in d) if (typeof d[k] === 'string' && d[k].length > 300) d[k] = d[k].slice(0, 300);
+  logQ.push({ at: new Date().toISOString(), type, data: d }); keepLog();
+  if (logQ.length >= 15) flushLog();
+}
+async function flushLog() {
+  if (!sb || !user || logBusy || !logQ.length || !navigator.onLine) return;
+  logBusy = true;
+  const batch = logQ.slice(0, 50);
+  try {
+    const { error } = await sb.from('events').insert(batch.map(r => ({ user_id: user.id, at: r.at, type: r.type, data: r.data })));
+    if (!error) { logQ.splice(0, batch.length); keepLog(); }
+    else console.warn('log', error.message);
+  } catch (e) {}
+  logBusy = false;
+  if (logQ.length >= 50) flushLog();
+}
+setInterval(flushLog, 15000);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushLog(); });
+// последние нажатия — чтобы знать, что именно ребёнок выбрал при ошибке
+document.addEventListener('pointerdown', e => {
+  const el = e.target.closest && e.target.closest('[data-sq],button,[data-o],[data-r]'); if (!el) return;
+  taps.push(el.dataset.sq || el.dataset.o || el.id || (el.textContent || '').trim().slice(0, 40)); if (taps.length > 4) taps.shift();
+}, true);
+window.addEventListener('error', e => track('error', { msg: String(e.message || ''), src: String(e.filename || '').split('/').pop(), line: e.lineno || 0, col: e.colno || 0 }));
+window.addEventListener('unhandledrejection', e => track('error', { msg: 'promise: ' + String((e.reason && e.reason.message) || e.reason || '') }));
+
 // Объединение прогресса с двух устройств: ничего пройденного не теряется.
 function mergeProgress(a, b) {
   const nw = (a.ts || 0) >= (b.ts || 0) ? a : b, old = nw === a ? b : a;
@@ -210,7 +244,8 @@ function runTasks(tasks, cfg) {
   function show() {
     stopSpeak();
     const t = tasks[i];
-    const st = { tries: 0, solved: false, failed: false };
+    const st = { tries: 0, solved: false, failed: false, t0: Date.now() };
+    const base = () => ({ mode: cfg.mode, les: cfg.id || '', title: cfg.title, i, of: tasks.length, tt: t.t, q: t.q, fen: t.fen || '', ms: Date.now() - st.t0 });
     const needBoard = t.fen || t.t === 'star';
     app.innerHTML = `
       <div class="lesson">
@@ -230,7 +265,7 @@ function runTasks(tasks, cfg) {
         </div>
       </div>`;
     $('#say-q') && ($('#say-q').onclick = () => speak(t.q));
-    $('#quit').onclick = () => go('home');
+    $('#quit').onclick = () => { track('quit', base()); go('home'); };
     const fb = (msg, cls) => { const e = $('#fb'); e.textContent = msg; e.className = 'fb ' + (cls || ''); if (msg && cls === 'bad') { e.classList.add('shake'); } };
     const finish = ok => {
       if (st.solved || st.failed) return;
@@ -238,19 +273,21 @@ function runTasks(tasks, cfg) {
       else { st.failed = true; }
       res[i] = ok && st.tries === 0;
       if (cfg.mode === 'test') res[i] = ok;
+      track('task', Object.assign(base(), { ok: !!ok, tries: st.tries }));
       const n = $('#next'); n.hidden = false; n.focus();
       const sk = $('#skip'); if (sk) sk.hidden = true;
       if (ok && S.auto) speak(pick(PRAISE));
     };
     const wrong = (msg, showAnswer) => {
       st.tries++;
+      track('wrong', Object.assign(base(), { n: st.tries, taps: taps.join(' '), msg: msg || '' }));
       if (cfg.mode === 'test') { fb('Не страшно, идём дальше.', 'bad'); finish(false); if (showAnswer) showAnswer(); return; }
       if (st.tries >= 3 && showAnswer) { fb('Смотри, как правильно.', 'bad'); showAnswer(); return; }
       fb(msg || 'Попробуй ещё раз!', 'bad');
       if (S.auto && msg) speak(msg);
     };
     $('#next').onclick = () => { i++; if (i < tasks.length) show(); else cfg.done(res); };
-    const sk = $('#skip'); if (sk) sk.onclick = () => { res[i] = false; i++; if (i < tasks.length) show(); else cfg.done(res); };
+    const sk = $('#skip'); if (sk) sk.onclick = () => { track('skip', base()); res[i] = false; i++; if (i < tasks.length) show(); else cfg.done(res); };
     if (S.auto && cfg.speakFirst !== false) speak(t.q);
     TASK[t.t](t, { st, fb, finish, wrong, cfg });
   }
@@ -409,7 +446,7 @@ function moveTask(t, h) {
 }
 
 // ============ экраны ============
-function go(v, arg) { view = v; stopSpeak(); window.scrollTo(0, 0); chips(); (V[v] || V.home)(arg); }
+function go(v, arg) { if (user && v !== view) track('view', { to: v, arg: arg && typeof arg === 'object' ? JSON.stringify(arg) : String(arg || '') }); view = v; stopSpeak(); window.scrollTo(0, 0); chips(); (V[v] || V.home)(arg); }
 $('#home-btn').onclick = () => go('home');
 
 const HERO_FEN = 'r1bqkb1r/pppp1ppp/2n2n2/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4';
@@ -538,8 +575,9 @@ const V = {
     const all = l.title + '. ' + l.text.join(' ');
     $('#say-l') && ($('#say-l').onclick = () => speak(all));
     if (S.auto) speak(all);
-    $('#start').onclick = () => runTasks(l.tasks, { title: l.title, mode: 'lesson', done: res => {
+    $('#start').onclick = () => runTasks(l.tasks, { id: l.id, title: l.title, mode: 'lesson', done: res => {
       const stars = res.filter(Boolean).length; const prev = S.les[l.id];
+      track('lesson_done', { id: l.id, stars, of: l.tasks.length });
       S.les[l.id] = { done: true, stars: Math.max(stars, prev ? prev.stars : 0), at: today() };
       markDay(); save();
       const nextL = m.lessons[li + 1] ? { mi, li: li + 1 } : (C[mi + 1] ? { mi: mi + 1, li: 0 } : null);
@@ -570,6 +608,7 @@ const V = {
       for (const m of C) { if (!(m.id in byMod)) { if (start === null) start = m; continue; } if (byMod[m.id] && start === null) S.known[m.id] = true; else if (start === null) start = m; }
       S.placed = true; markDay(); save();
       const right = res.filter(Boolean).length;
+      track('test_done', { right, of: P.length, known: Object.keys(S.known).join(' ') });
       app.innerHTML = `<div class="card">
         <h1>Готово! Правильных ответов: ${right} из ${P.length}</h1>
         <p class="big">${start ? 'Начинаем со ступени «' + esc(start.title) + '».' : 'Ты знаешь всё, что проверяли! Повтори правила турнира и решай задачи.'}</p>
@@ -587,7 +626,7 @@ const V = {
     if (set.length < 6) set = set.concat(shuffle(C[1].lessons.flatMap(l => l.tasks)).slice(0, 6 - set.length));
     set = shuffle(set);
     runTasks(set, { title: 'Задачи дня', mode: 'puzzle', done: res => {
-      const n = res.filter(Boolean).length; S.puz += n; markDay(); save();
+      const n = res.filter(Boolean).length; S.puz += n; markDay(); save(); track('puzzles_done', { n, of: set.length });
       app.innerHTML = `<div class="done-box card"><div class="st pop">${'★'.repeat(Math.max(1, Math.round(n / set.length * 3)))}</div>
         <h1>Задачи решены!</h1><p class="big">С первой попытки: <b>${n}</b> из ${set.length}. Звёзд добавлено: ${n}.</p>
         <div class="row" style="justify-content:center"><button class="btn" id="more" type="button">Ещё задачи</button><button class="btn sec" id="hm" type="button">На главную</button></div></div>`;
@@ -651,6 +690,7 @@ function playView() {
     $('#start').onclick = start; $('#hm').onclick = () => go('home');
   }
   function start() {
+    track('game_start', { color: P.color, lvl: P.lvl, coach: P.coach, dots: P.dots });
     g = new Chess(); sel = null; last = null; over = false; hint = null; marks = {}; review = []; chance = null; warned = null;
     app.innerHTML = `<div class="lesson"><div><div class="board" id="bd"></div></div>
       <div class="panel"><h1>Партия</h1><p class="mute">Ты играешь ${P.color === 'w' ? 'белыми' : 'чёрными'} · ${['', 'Малыш', 'Ученик', 'Мастер'][P.lvl]}${P.coach ? ' · тренер рядом' : ''}</p>
@@ -659,9 +699,9 @@ function playView() {
       <div class="row" style="margin-top:10px"><button class="btn sec" id="undo" type="button">Вернуть ход</button><button class="btn sec" id="new" type="button">Новая партия</button></div>
       <p class="note" style="margin-top:14px">Ходов сделано: <span id="mn">0</span></p>
       <div id="rev"></div></div></div>`;
-    $('#hint').onclick = () => { if (over || thinking || g.turn() !== P.color) return; const m = bestMove(g, 2, 0); if (m) { hint = [m.from, m.to]; marks = {}; draw(); say('Посмотри на подсвеченные клетки.'); } };
-    $('#threat').onclick = showThreats;
-    $('#undo').onclick = () => { if (thinking) return; g.undo(); if (g.turn() !== P.color) g.undo(); over = false; last = null; sel = null; hint = null; marks = {}; $('#ctl').innerHTML = ''; draw(); say(''); scan(); };
+    $('#hint').onclick = () => { if (over || thinking || g.turn() !== P.color) return; const m = bestMove(g, 2, 0); track('game_hint', { n: Math.floor(g.history().length / 2) + 1 }); if (m) { hint = [m.from, m.to]; marks = {}; draw(); say('Посмотри на подсвеченные клетки.'); } };
+    $('#threat').onclick = () => { track('threat', { n: Math.floor(g.history().length / 2) + 1 }); showThreats(); };
+    $('#undo').onclick = () => { if (thinking) return; track('game_undo', { n: Math.floor(g.history().length / 2) + 1 }); g.undo(); if (g.turn() !== P.color) g.undo(); over = false; last = null; sel = null; hint = null; marks = {}; $('#ctl').innerHTML = ''; draw(); say(''); scan(); };
     $('#new').onclick = setup;
     draw(); status();
     if (P.color === 'b') compute(); else scan();
@@ -709,6 +749,7 @@ function playView() {
       else { msg = g.in_stalemate() ? 'Пат — ничья.' : g.insufficient_material() ? 'Ничья: мало фигур, чтобы поставить мат.' : 'Ничья.'; res = 'd'; }
       say(msg, res === 'w' ? 'good' : res === 'l' ? 'bad' : '');
       S.games[res]++; markDay(); save(); if (S.auto) speak(msg);
+      track('game_end', { res, moves: g.history().length, lvl: P.lvl, color: P.color, coach: P.coach, review: review.length, pgn: g.pgn() });
       showReview();
       return;
     }
@@ -756,9 +797,10 @@ function playView() {
         const text = mm.length ? 'Стоп! После этого хода соперник поставит мат: ' + ruSan(mm[0].san) + '.' : 'Стоп! Соперник возьмёт ' + PNacc[ds[0].p] + ' на ' + ds[0].sq + (ds[0].back ? ' — ты отдашь больше, чем получишь.' : ' — ' + (['r', 'p'].includes(ds[0].p) ? 'она' : 'он') + ' без защиты.');
         if (mm.length) marks[mm[0].to] = 'wrong'; else marks[ds[0].sq] = 'wrong';
         draw(); say(text, 'bad'); if (S.auto) speak(text);
+        track('coach_warn', { text, fen: fenBefore, mv: mv.from + mv.to, n: moveNo });
         $('#ctl').innerHTML = `<div class="row" style="margin-bottom:10px"><button class="btn" id="c-undo" type="button">Вернуть ход и подумать</button><button class="btn sec" id="c-keep" type="button">Оставить ход</button></div>`;
-        $('#c-undo').onclick = () => { $('#ctl').innerHTML = ''; g.undo(); last = null; marks = {}; draw(); say('Хорошо! Подумай ещё. Нажми «Что хочет соперник?», если нужно.', ''); scan(); };
-        $('#c-keep').onclick = () => { $('#ctl').innerHTML = ''; warned = key; review.push({ n: moveNo, fen: fenBefore, from: mv.from, to: mv.to, text: 'Этот ход оставил ' + (mm.length ? 'мат в 1 ход' : PNacc[ds[0].p] + ' под ударом') + '.' }); marks = {}; draw(); say(''); status(); if (!over) compute(); };
+        $('#c-undo').onclick = () => { track('coach_undo', { n: moveNo }); $('#ctl').innerHTML = ''; g.undo(); last = null; marks = {}; draw(); say('Хорошо! Подумай ещё. Нажми «Что хочет соперник?», если нужно.', ''); scan(); };
+        $('#c-keep').onclick = () => { track('coach_keep', { n: moveNo }); $('#ctl').innerHTML = ''; warned = key; review.push({ n: moveNo, fen: fenBefore, from: mv.from, to: mv.to, text: 'Этот ход оставил ' + (mm.length ? 'мат в 1 ход' : PNacc[ds[0].p] + ' под ударом') + '.' }); marks = {}; draw(); say(''); status(); if (!over) compute(); };
         return;
       }
       warned = key;
@@ -866,6 +908,7 @@ function openingPractice(o) {
       hintCls = {}; $('#cm').textContent = opLine(o, k, mv); fb(pick(PRAISE), 'good'); if (S.auto) speak(o.moves[k][1]); k++; draw(); next(); return;
     }
     mistakes++; tries++; draw(); busy = true;
+    track('op_wrong', { id: o.id, k, want: want.from + want.to, got: mv.from + mv.to, n: tries });
     setTimeout(() => { g.undo(); last = null; busy = false; hintCls = {}; hintCls[want.from] = 'hint'; if (tries >= 2) hintCls[want.to] = 'hint'; draw();
       fb(tries >= 2 ? 'Смотри подсказку: сходи с синей клетки на синюю.' : 'В этом дебюте здесь ходят по-другому. Синяя клетка — какой фигурой ходить.', 'bad'); }, 800);
   }
@@ -881,7 +924,7 @@ function openingPractice(o) {
     if (p && p.color === g.turn()) { sel = sq; draw(); }
   }
   function done() {
-    const r = Object.assign({ clean: 0, runs: 0 }, S.rep[o.id]); r.runs++; if (!mistakes) r.clean++; r.last = today(); S.rep[o.id] = r; markDay(); save();
+    const r = Object.assign({ clean: 0, runs: 0 }, S.rep[o.id]); r.runs++; if (!mistakes) r.clean++; r.last = today(); S.rep[o.id] = r; markDay(); save(); track('op_done', { id: o.id, mistakes });
     const msg = mistakes ? 'Дебют сыгран! Ошибок: ' + mistakes + '. Повтори ещё раз — и получится без ошибок.' : (r.clean >= 3 ? 'Без ошибок! Дебют выучен!' : 'Без ошибок! Ещё ' + (3 - r.clean) + ' — и дебют выучен.');
     $('#ctl').innerHTML = `<div class="card" style="margin:6px 0 12px"><p class="big" style="margin:0 0 8px"><b>${esc(msg)}</b></p><p style="margin:0">${esc(o.plan)}</p></div>
       <div class="row"><button class="btn" id="again" type="button">Ещё раз</button><button class="btn sec" id="hm" type="button">На главную</button></div>`;
@@ -889,7 +932,7 @@ function openingPractice(o) {
     $('#again').onclick = () => openingPractice(o); $('#hm').onclick = () => go('home');
     $('#peek').hidden = true; $('#back').hidden = true;
   }
-  $('#peek').onclick = () => { if (busy || k >= o.moves.length || g.turn() !== o.side) return; const want = bookMove(); hintCls = {}; hintCls[want.from] = 'hint'; hintCls[want.to] = 'hint'; mistakes++; draw(); fb('Подсказка: с синей клетки на синюю.', ''); };
+  $('#peek').onclick = () => { if (busy || k >= o.moves.length || g.turn() !== o.side) return; const want = bookMove(); track('op_peek', { id: o.id, k }); hintCls = {}; hintCls[want.from] = 'hint'; hintCls[want.to] = 'hint'; mistakes++; draw(); fb('Подсказка: с синей клетки на синюю.', ''); };
   $('#back').onclick = () => go('opening', o.id);
   draw(); next();
 }
@@ -927,6 +970,12 @@ function parentView() {
         <p style="margin-top:14px">Дней занятий: <b>${practiced}</b> · Задач дня решено: <b>${S.puz}</b> · Партии: победы ${S.games.w}, ничьи ${S.games.d}, поражения ${S.games.l}</p>
       </div>
       <div class="card">
+        <h2 style="margin-top:0">Журнал занятий</h2>
+        <p class="mute">Каждое действие записывается на сервер. Здесь — где были трудности за последние 30 дней.</p>
+        <div class="row"><button class="btn sec" id="p-log" type="button">Показать</button></div>
+        <div id="p-logbox"></div>
+      </div>
+      <div class="card">
         <h2 style="margin-top:0">Настройки</h2>
         <div class="field"><label for="p-name">Имя ребёнка</label><input id="p-name" maxlength="30" autocomplete="off" value="${esc(S.name)}"></div>
         <div class="field"><label for="p-tour">Дата турнира</label><input id="p-tour" type="date" value="${esc(S.tour)}"></div>
@@ -945,13 +994,42 @@ function parentView() {
   $('#p-auto').onchange = e => { S.auto = e.target.value === '1'; save(); };
   $('#p-open').onchange = e => { S.openAll = e.target.value === '1'; save(); };
   $('#p-test').onclick = () => go('test');
-  $('#p-out').onclick = async () => { await pushDb(); try { await sb.auth.signOut(); } catch (e) {} user = null; V.login(); };
+  $('#p-log').onclick = showLog;
+  $('#p-out').onclick = async () => { track('logout'); await pushDb(); await flushLog(); try { await sb.auth.signOut(); } catch (e) {} user = null; V.login(); };
   $('#p-reset').onclick = () => {
     $('#p-conf').innerHTML = `<div class="card" style="margin-top:10px;box-shadow:inset 0 0 0 2px var(--bad)"><p><b>Точно сбросить?</b> Звёзды и пройденные уроки удалятся.</p><div class="row"><button class="btn" id="p-yes" type="button" style="background:var(--bad);color:#fff">Да, сбросить</button><button class="btn sec" id="p-no" type="button">Отмена</button></div></div>`;
     $('#p-yes').onclick = () => { const keep = { name: S.name, tour: S.tour, resetAt: Date.now() }; S = Object.assign(fresh(), keep); save(); go('welcome'); };
     $('#p-no').onclick = () => { $('#p-conf').innerHTML = ''; };
   };
   $('#hm').onclick = () => go('home');
+}
+
+async function showLog() {
+  const box = $('#p-logbox'); box.innerHTML = '<p>Загружаю…</p>';
+  await flushLog();
+  const since = new Date(Date.now() - 30 * 864e5).toISOString();
+  const { data, error } = await sb.from('events').select('at,type,data').eq('user_id', user.id).gte('at', since).order('at', { ascending: false }).limit(5000);
+  if (error) { box.innerHTML = '<p>Не удалось загрузить журнал: ' + esc(error.message) + '</p>'; return; }
+  const rows = data || [], hard = {}, ops = {}, errs = {};
+  const cnt = t => rows.filter(r => r.type === t).length;
+  for (const r of rows) {
+    const d = r.data || {};
+    if (r.type === 'task' || r.type === 'wrong' || r.type === 'skip') {
+      const k = (d.title || '') + ' · ' + (d.q || ''); const h = hard[k] || (hard[k] = { k, wrong: 0, tries: 0, ok: 0, skip: 0, taps: [] });
+      if (r.type === 'wrong') { h.wrong++; if (d.taps && h.taps.length < 3) h.taps.push(d.taps); }
+      if (r.type === 'task') { h.tries++; if (d.ok) h.ok++; }
+      if (r.type === 'skip') h.skip++;
+    }
+    if (r.type === 'op_wrong') { const o = OP.find(x => x.id === d.id); const k = (o ? o.title : d.id) + ', ход ' + (Math.floor(d.k / 2) + 1); ops[k] = (ops[k] || 0) + 1; }
+    if (r.type === 'error') { const k = (d.msg || '') + (d.src ? ' (' + d.src + ':' + d.line + ')' : ''); errs[k] = (errs[k] || 0) + 1; }
+  }
+  const top = Object.values(hard).filter(h => h.wrong || h.skip).sort((a, b) => (b.wrong + b.skip) - (a.wrong + a.skip)).slice(0, 12);
+  const opTop = Object.entries(ops).sort((a, b) => b[1] - a[1]).slice(0, 8), errTop = Object.entries(errs).sort((a, b) => b[1] - a[1]).slice(0, 8);
+  const days = new Set(rows.map(r => r.at.slice(0, 10))).size;
+  box.innerHTML = `<p style="margin-top:12px">Записей: <b>${rows.length}</b> · дней: <b>${days}</b> · заданий решено: <b>${cnt('task')}</b> · ошибок в заданиях: <b>${cnt('wrong')}</b> · партий: <b>${cnt('game_end')}</b> · предупреждений тренера: <b>${cnt('coach_warn')}</b> (вернул ход: ${cnt('coach_undo')})</p>
+    <h3>Трудные задания</h3>${top.length ? `<div class="scroll"><table><thead><tr><th>Задание</th><th>Ошибок</th><th>«Не знаю»</th><th>Решено</th></tr></thead><tbody>${top.map(h => `<tr><td>${esc(h.k)}${h.taps.length ? '<br><span class="note">нажимал: ' + esc(h.taps.join(' / ')) + '</span>' : ''}</td><td>${h.wrong}</td><td>${h.skip}</td><td>${h.ok} из ${h.tries}</td></tr>`).join('')}</tbody></table></div>` : '<p>Пока ошибок нет.</p>'}
+    <h3>Ошибки в дебютах</h3>${opTop.length ? '<ul>' + opTop.map(([k, n]) => `<li>${esc(k)} — ${n}</li>`).join('') + '</ul>' : '<p>Пока ошибок нет.</p>'}
+    <h3>Ошибки сайта</h3>${errTop.length ? '<ul>' + errTop.map(([k, n]) => `<li>${esc(k)} — ${n}</li>`).join('') + '</ul>' : '<p>Ошибок сайта не было.</p>'}`;
 }
 
 // ============ вход ============
@@ -1016,7 +1094,10 @@ function loginView(mode = 'in') {
 }
 V.login = loginView;
 async function enter(u, name) {
+  const again = user && user.id === u.id;
   user = u; KEY = 'chessMentorProgress:' + u.id; loadLocal();
+  LOGKEY = 'chessMentorLog:' + u.id; loadLog();
+  if (!again) track('open', { ua: navigator.userAgent, w: innerWidth, h: innerHeight });
   const nm = name || (u.user_metadata && u.user_metadata.child_name) || '';
   if (nm && !S.name) S.name = nm;
   chips(); go('home');
