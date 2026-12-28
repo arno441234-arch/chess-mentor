@@ -156,15 +156,55 @@ const VAL = { p: 100, n: 300, b: 315, r: 500, q: 900, k: 0 };
 const PN = { p: 'пешка', n: 'конь', b: 'слон', r: 'ладья', q: 'ферзь', k: 'король' };
 const PNacc = { p: 'пешку', n: 'коня', b: 'слона', r: 'ладью', q: 'ферзя', k: 'короля' };
 // g: ход соперника. Какие фигуры цвета col он выигрывает взятием: фигура без защиты или дороже того, кто бьёт.
+// Сколько выиграет сторона, которая ходит, если будет бить на клетке sq по очереди,
+// начиная с самой дешёвой фигуры (и может остановиться, когда бить невыгодно).
+const ORDV = p => p === 'k' ? 1e4 : VAL[p];
+const capVal = m => VAL[m.captured] + (m.promotion ? VAL[m.promotion] - 100 : 0);
+function see(g, sq, depth = 0) {
+  if (depth > 12) return 0;
+  let best = null;
+  for (const m of g.moves({ verbose: true })) if (m.to === sq && m.captured && (!best || ORDV(m.piece) < ORDV(best.piece))) best = m;
+  if (!best) return 0;
+  g.move(best); const v = capVal(best) - see(g, sq, depth + 1); g.undo();
+  return Math.max(0, v);
+}
+// Чистый выигрыш от взятия m с учётом всего размена на этой клетке.
+function captureGain(g, m) { g.move(m); const v = capVal(m) - see(g, m.to); g.undo(); return v; }
 function dangers(g) {
   const out = {};
   for (const m of g.moves({ verbose: true })) {
     if (!m.captured || m.captured === 'k') continue;
     g.move(m); const back = g.moves({ verbose: true }).some(r => r.to === m.to); g.undo();
-    const loss = back ? VAL[m.captured] - VAL[m.piece] : VAL[m.captured];
+    const loss = captureGain(g, m);
     if (loss >= 200 && (!out[m.to] || out[m.to].loss < loss)) out[m.to] = { sq: m.to, p: m.captured, loss, back, by: m.piece, san: m.san };
   }
   return Object.values(out).sort((a, b) => b.loss - a.loss);
+}
+// Небольшой перебор только по материалу — для заданий «сделай безопасный ход».
+// Видит ответ соперника (вилку, шах с нападением) и все размены после него.
+const matOf = g => { let s = 0; for (const row of g.board()) for (const p of row) if (p) s += (p.color === g.turn() ? 1 : -1) * VAL[p.type]; return s; };
+const capFirst = ms => ms.sort((x, y) => (y.captured ? VAL[y.captured] * 10 - VAL[y.piece] + 1 : 0) - (x.captured ? VAL[x.captured] * 10 - VAL[x.piece] + 1 : 0));
+function mQS(g, a, b, d) {
+  const sp = matOf(g); if (d > 8) return sp; if (sp >= b) return sp; if (sp > a) a = sp;
+  for (const m of capFirst(g.moves({ verbose: true }).filter(m => m.captured || m.promotion))) { g.move(m); const v = -mQS(g, -b, -a, d + 1); g.undo(); if (v >= b) return v; if (v > a) a = v; }
+  return a;
+}
+function mSearch(g, d, a, b, ply) {
+  const ms = g.moves({ verbose: true }); if (!ms.length) return g.in_check() ? -1e5 + ply : 0;
+  if (d <= 0) return mQS(g, a, b, 0);
+  let best = -Infinity;
+  for (const m of capFirst(ms)) { g.move(m); const v = -mSearch(g, d - 1, -b, -a, ply + 1); g.undo(); if (v > best) best = v; if (v > a) a = v; if (a >= b) break; }
+  return best;
+}
+// Оценка всех ходов позиции: сколько материала останется у ходящего (ход + ответ + ход + размены).
+function moveValues(g, filter) {
+  return g.moves({ verbose: true }).filter(m => !filter || filter(m)).map(m => { g.move(m); const v = -mSearch(g, 2, -Infinity, Infinity, 1); g.undo(); return { m, v }; });
+}
+// Лучший ответ соперника после нашего хода (g — после нашего хода).
+function punishReply(g) {
+  let best = null;
+  for (const r of g.moves({ verbose: true })) { g.move(r); const v = -mSearch(g, 1, -Infinity, Infinity, 1); g.undo(); if (!best || v > best.v) best = { r, v }; }
+  return best && best.r;
 }
 function mateMoves(g) { return g.moves({ verbose: true }).filter(m => { g.move(m); const r = g.in_checkmate(); g.undo(); return r; }); }
 // после хода соперника: на каждый его ответ есть мат в 1?
@@ -370,14 +410,22 @@ function moveTask(t, h) {
     if (sel) { c[sel] = 'sel'; if (lessonDots) g.moves({ square: sel, verbose: true }).forEach(m => c[m.to] = (c[m.to] || '') + (m.captured ? ' cap' : ' dot')); }
     drawBoard(bd, { pos: parseFen(g.fen()), orient, cls: c, tap });
   }
-  let phase = 1;
-  const isSafe = () => !dangers(g).length && !mateMoves(g).length;
+  let phase = 1, safeSet = null;
+  // для «безопасного хода»: засчитываем ходы, после которых материал не теряется даже с учётом ответа соперника
+  function safeMoves() {
+    if (safeSet) return safeSet;
+    const g0 = new Chess(t.fen), st = matOf(g0), vals = moveValues(g0, m => !t.piece || m.piece === t.piece);
+    const best = Math.max(...vals.map(x => x.v)), lim = Math.min(st, best) - 50;
+    safeSet = new Set(vals.filter(x => x.v >= lim && x.v > -5e4).map(x => x.m.from + x.m.to + (x.m.promotion || '')));
+    return safeSet;
+  }
+  const isSafe = u => safeMoves().has(u);
   function solutions() {
     const ms = g.moves({ verbose: true }).filter(m => !t.piece || m.piece === t.piece);
     const uci = m => m.from + m.to + (m.promotion || '');
     if (t.goal === 'list') return t.ans.map(a => ({ from: a.slice(0, 2), to: a.slice(2, 4) }));
     const goal = t.goal === 'mate2' ? (phase === 2 ? 'mate' : 'mate2') : t.goal;
-    return ms.filter(m => { g.move(m); const ok = goal === 'mate' ? g.in_checkmate() : goal === 'check' ? g.in_check() : goal === 'safe' ? isSafe() : goal === 'mate2' ? forcedMate1(g) : true; g.undo(); return ok; }).map(m => ({ from: m.from, to: m.to, u: uci(m) }));
+    return ms.filter(m => { g.move(m); const ok = goal === 'mate' ? g.in_checkmate() : goal === 'check' ? g.in_check() : goal === 'safe' ? isSafe(m.from + m.to + (m.promotion || '')) : goal === 'mate2' ? forcedMate1(g) : true; g.undo(); return ok; }).map(m => ({ from: m.from, to: m.to, u: uci(m) }));
   }
   function showAnswer() { const s = solutions()[0]; if (s) { cls = {}; cls[s.from] = 'hint'; cls[s.to] = 'hint'; sel = null; draw(); } h.finish(false); }
   function attempt(m) {
@@ -402,10 +450,13 @@ function moveTask(t, h) {
       } else msg = g.in_check() ? 'Шах есть, но после ответа соперника мата не будет. Подумай ещё.' : (t.hint || 'После этого хода соперник спасётся. Подумай ещё.');
     }
     else if (t.goal === 'safe') {
-      const d = dangers(g), mm = mateMoves(g);
-      ok = !d.length && !mm.length;
-      if (mm.length) msg = 'Осторожно! После этого хода соперник ставит мат.';
-      else if (d.length) { msg = 'Теперь соперник возьмёт ' + PNacc[d[0].p] + ' на ' + d[0].sq + '. Найди безопасный ход.'; warnSq = d[0].sq; }
+      g.undo(); ok = isSafe(u); g.move(mv);
+      if (!ok) {
+        const d = dangers(g), mm = mateMoves(g);
+        if (mm.length) msg = 'Осторожно! После этого хода соперник ставит мат.';
+        else if (d.length) { msg = 'Теперь соперник возьмёт ' + PNacc[d[0].p] + ' на ' + d[0].sq + '. Найди безопасный ход.'; warnSq = d[0].sq; }
+        else { const r = punishReply(g); if (r) { msg = 'Осторожно! Соперник ответит ' + ruSan(r.san) + (r.san.includes('+') ? ' — шах, и потом заберёт фигуру.' : ' — и ты потеряешь фигуру.') + ' Найди ход надёжнее.'; warnSq = r.to; } }
+      }
     }
     else if (t.goal === 'mate') { ok = g.in_checkmate(); if (!ok && g.in_stalemate()) msg = 'Это пат — ничья! Нужен шах, от которого нельзя спастись.'; else if (!ok && g.in_check()) msg = 'Это шах, но король может спастись. Ищи мат!'; }
     else if (t.goal === 'check') ok = g.in_check();
@@ -724,8 +775,7 @@ function playView() {
     let best = null;
     for (const m of g.moves({ verbose: true })) {
       if (!m.captured) continue;
-      g.move(m); const back = g.moves({ verbose: true }).some(r => r.to === m.to); g.undo();
-      const gain = back ? VAL[m.captured] - VAL[m.piece] : VAL[m.captured];
+      const gain = captureGain(g, m);
       if (gain >= 200 && (!best || gain > best.gain)) best = { m, gain };
     }
     if (best) chance = { kind: 'take', m: best.m, gain: best.gain, fen: g.fen() };
