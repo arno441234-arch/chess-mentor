@@ -1,0 +1,1040 @@
+{
+// ============ основа ============
+const $ = s => document.querySelector(s);
+const app = $('#app');
+const FILES = 'abcdefgh';
+const GL = { k: '\u265A', q: '\u265B', r: '\u265C', b: '\u265D', n: '\u265E', p: '\u265F' };
+const VS = '\uFE0E';
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const PRAISE = ['Молодец!', 'Отлично!', 'Здорово!', 'Супер!', 'Правильно!', 'Умница!', 'Так держать!'];
+const pick = a => a[Math.floor(Math.random() * a.length)];
+const shuffle = a => { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+const STAR_SVG = '<svg class="star" viewBox="0 0 24 24"><path fill="#ffc21a" stroke="#8a5a00" stroke-width="1.2" d="M12 2.5l2.9 6 6.6.8-4.9 4.6 1.3 6.5L12 17.2 6.1 20.4l1.3-6.5L2.5 9.3l6.6-.8z"/></svg>';
+const SPK = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M4 9v6h4l5 4V5L8 9H4zm12.5 3a4.5 4.5 0 0 0-2.5-4v8a4.5 4.5 0 0 0 2.5-4zm-2.5-8.7v2.1a7 7 0 0 1 0 13.2v2.1a9 9 0 0 0 0-17.4z"/></svg>';
+function today() { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
+function daysTo(iso) { if (!iso) return null; const [y, m, d] = iso.split('-').map(Number); const t = new Date(y, m - 1, d); const n = new Date(); n.setHours(0, 0, 0, 0); return Math.round((t - n) / 864e5); }
+
+// ============ хранение прогресса: аккаунт на сайте (Supabase) ============
+const BLANK = { v: 1, ts: 0, name: '', tour: '', placed: false, known: {}, les: {}, puz: 0, games: { w: 0, d: 0, l: 0 }, days: {}, auto: true, openAll: false, rep: {} };
+const fresh = () => JSON.parse(JSON.stringify(BLANK));
+let S = fresh(), writing = false, again = false, view = 'home', user = null;
+const CFG = window.CHESS_CONFIG || {};
+const sb = (CFG.url && CFG.key && window.supabase) ? window.supabase.createClient(CFG.url, CFG.key, { auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true } }) : null;
+let KEY = 'chessMentorProgress';
+function loadLocal() { S = fresh(); try { const v = localStorage.getItem(KEY); if (v) S = Object.assign(fresh(), JSON.parse(v)); } catch (e) {} }
+function save() {
+  S.ts = Date.now();
+  try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) {}
+  pushDb(); chips();
+}
+let syncState = '';
+function setSync(s) { syncState = s; const e = document.getElementById('sync'); if (e) e.textContent = s === 'err' ? 'Нет связи — прогресс сохранится позже' : ''; }
+async function pushDb() {
+  if (!sb || !user) return;
+  if (writing) { again = true; return; }
+  writing = true;
+  try {
+    const { error } = await sb.from('progress').upsert({ user_id: user.id, data: JSON.parse(JSON.stringify(S)), updated_at: new Date().toISOString() });
+    setSync(error ? 'err' : 'ok'); if (error) console.warn('save', error.message);
+  } catch (e) { setSync('err'); }
+  writing = false;
+  if (again) { again = false; pushDb(); }
+}
+async function pullDb() {
+  if (!sb || !user) return;
+  try {
+    const { data, error } = await sb.from('progress').select('data').eq('user_id', user.id).maybeSingle();
+    if (error) { setSync('err'); return; }
+    if (data && data.data) applyRemote(data.data); else if (S.ts) pushDb();
+    if (syncState === 'err') pushDb();
+  } catch (e) { setSync('err'); }
+}
+// Объединение прогресса с двух устройств: ничего пройденного не теряется.
+function mergeProgress(a, b) {
+  const nw = (a.ts || 0) >= (b.ts || 0) ? a : b, old = nw === a ? b : a;
+  if (nw.resetAt && nw.resetAt >= (old.ts || 0)) return Object.assign(fresh(), nw);
+  const r = Object.assign(fresh(), old, nw);
+  r.placed = !!(a.placed || b.placed);
+  r.known = Object.assign({}, old.known, nw.known);
+  r.les = {};
+  for (const id of new Set(Object.keys(a.les || {}).concat(Object.keys(b.les || {})))) {
+    const x = (a.les || {})[id] || {}, y = (b.les || {})[id] || {};
+    r.les[id] = { done: !!(x.done || y.done), stars: Math.max(x.stars || 0, y.stars || 0), at: [x.at || '', y.at || ''].sort()[1] };
+  }
+  r.rep = {};
+  for (const id of new Set(Object.keys(a.rep || {}).concat(Object.keys(b.rep || {})))) {
+    const x = (a.rep || {})[id] || {}, y = (b.rep || {})[id] || {};
+    r.rep[id] = { clean: Math.max(x.clean || 0, y.clean || 0), runs: Math.max(x.runs || 0, y.runs || 0), last: [x.last || '', y.last || ''].sort()[1] };
+  }
+  r.days = Object.assign({}, a.days);
+  for (const [k, v] of Object.entries(b.days || {})) r.days[k] = Math.max(r.days[k] || 0, v);
+  r.games = {}; for (const k of ['w', 'd', 'l']) r.games[k] = Math.max((a.games || {})[k] || 0, (b.games || {})[k] || 0);
+  r.puz = Math.max(a.puz || 0, b.puz || 0);
+  r.ts = Math.max(a.ts || 0, b.ts || 0);
+  return r;
+}
+const canon = v => v && typeof v === 'object' && !Array.isArray(v) ? '{' + Object.keys(v).sort().map(k => JSON.stringify(k) + ':' + canon(v[k])).join(',') + '}' : JSON.stringify(v === undefined ? null : v);
+const same = (x, y) => canon(x) === canon(y);
+function applyRemote(remote) {
+  const merged = mergeProgress(S, remote);
+  const changed = !same(merged, S);
+  S = merged;
+  try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) {}
+  if (!same(S, remote)) pushDb();
+  if (changed) { chips(); if (view === 'home' || view === 'welcome') go('home'); }
+}
+// вернулись в приложение — подтянуть то, что сделано на другом телефоне
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') pullDb(); });
+
+// ============ озвучка ============
+let tts = null;
+const canSpeak = () => !!tts || 'speechSynthesis' in window;
+function speak(text) {
+  if (tts) { tts.speak(text, { language: 'ru', rate: 0.95 }).catch(() => {}); return; }
+  if ('speechSynthesis' in window) { try { speechSynthesis.cancel(); const u = new SpeechSynthesisUtterance(text); u.lang = 'ru-RU'; u.rate = 0.95; speechSynthesis.speak(u); } catch (e) {} }
+}
+function stopSpeak() { if (tts) { try { tts.stop(); } catch (e) {} } else if ('speechSynthesis' in window) speechSynthesis.cancel(); }
+const sayBtn = (id, label = 'Слушать') => `<button class="say" id="${id}" type="button" ${canSpeak() ? '' : 'hidden'}>${SPK}${label}</button>`;
+
+// ============ курс: вычисления ============
+const C = window.COURSE.concat(window.COURSE2 || []);
+const OP = window.OPENINGS || [];
+const trackOf = m => m.track || 1;
+const modDone = m => !!S.known[m.id] || m.lessons.every(l => S.les[l.id] && S.les[l.id].done);
+const modProgress = m => S.known[m.id] ? 1 : m.lessons.filter(l => S.les[l.id] && S.les[l.id].done).length / m.lessons.length;
+// Основы — по порядку. Мастерство открывается, когда ребёнок знает, как ходят фигуры, и тоже идёт по порядку.
+function modOpen(i) {
+  if (S.openAll || i === 0) return true;
+  const m = C[i], same = C.filter(x => trackOf(x) === trackOf(m)), k = same.indexOf(m);
+  if (trackOf(m) === 2) { const base = C.find(x => x.id === 'moves'); if (base && !modDone(base)) return false; }
+  return same.slice(0, k).every(modDone);
+}
+function nextLesson(track = 1) {
+  for (const m of C) { if (trackOf(m) !== track || S.known[m.id]) continue; for (const l of m.lessons) if (!(S.les[l.id] && S.les[l.id].done)) return { m, l }; }
+  return null;
+}
+const repOf = id => S.rep[id] || { clean: 0, runs: 0 };
+const totalStars = () => Object.values(S.les).reduce((s, x) => s + (x.stars || 0), 0) + S.puz + OP.reduce((s, o) => s + Math.min(3, repOf(o.id).clean), 0);
+const ruSan = san => san.replace(/^O-O-O/, '0-0-0').replace(/^O-O/, '0-0').replace(/[KQRBN]/g, c => ({ K: 'Кр', Q: 'Ф', R: 'Л', B: 'С', N: 'К' }[c]));
+
+// ============ тренерские проверки (правила простые и объяснимые ребёнку) ============
+const VAL = { p: 100, n: 300, b: 315, r: 500, q: 900, k: 0 };
+const PN = { p: 'пешка', n: 'конь', b: 'слон', r: 'ладья', q: 'ферзь', k: 'король' };
+const PNacc = { p: 'пешку', n: 'коня', b: 'слона', r: 'ладью', q: 'ферзя', k: 'короля' };
+// g: ход соперника. Какие фигуры цвета col он выигрывает взятием: фигура без защиты или дороже того, кто бьёт.
+function dangers(g) {
+  const out = {};
+  for (const m of g.moves({ verbose: true })) {
+    if (!m.captured || m.captured === 'k') continue;
+    g.move(m); const back = g.moves({ verbose: true }).some(r => r.to === m.to); g.undo();
+    const loss = back ? VAL[m.captured] - VAL[m.piece] : VAL[m.captured];
+    if (loss >= 200 && (!out[m.to] || out[m.to].loss < loss)) out[m.to] = { sq: m.to, p: m.captured, loss, back, by: m.piece, san: m.san };
+  }
+  return Object.values(out).sort((a, b) => b.loss - a.loss);
+}
+function mateMoves(g) { return g.moves({ verbose: true }).filter(m => { g.move(m); const r = g.in_checkmate(); g.undo(); return r; }); }
+// после хода соперника: на каждый его ответ есть мат в 1?
+function forcedMate1(g) {
+  if (g.in_checkmate()) return true; const rs = g.moves({ verbose: true }); if (!rs.length) return false;
+  for (const r of rs) { g.move(r); const ok = mateMoves(g).length > 0; g.undo(); if (!ok) return false; }
+  return true;
+}
+// позиция «как будто ход соперника» — чтобы увидеть его угрозы
+function nullMove(g) {
+  if (g.in_check()) return null;
+  const f = g.fen().split(' '); f[1] = f[1] === 'w' ? 'b' : 'w'; f[3] = '-';
+  const n = new Chess(); return n.load(f.join(' ')) ? n : null;
+}
+function chips() {
+  $('#chip-stars').hidden = false; $('#stars-n').textContent = totalStars();
+  const d = daysTo(S.tour);
+  $('#chip-days').hidden = d === null || d < 0;
+  if (d !== null) $('#days-n').textContent = d + ' ' + plural(d, 'день', 'дня', 'дней');
+}
+function plural(n, a, b, c) { n = Math.abs(n) % 100; const x = n % 10; if (n > 10 && n < 20) return c; if (x > 1 && x < 5) return b; if (x === 1) return a; return c; }
+function markDay() { S.days[today()] = (S.days[today()] || 0) + 1; }
+
+// ============ доска ============
+function parseFen(fen) {
+  const pos = {}; const rows = fen.split(' ')[0].split('/');
+  rows.forEach((row, ri) => { let f = 0; for (const ch of row) { if (/\d/.test(ch)) f += +ch; else { pos[FILES[f] + (8 - ri)] = ch; f++; } } });
+  return pos;
+}
+function fenToMove(fen) { return (fen.split(' ')[1] || 'w'); }
+// o: {pos, orient, tap(sq), cls:{sq:'класс'}, stars:Set, coords}
+function drawBoard(el, o) {
+  const ranks = o.orient === 'b' ? [1, 2, 3, 4, 5, 6, 7, 8] : [8, 7, 6, 5, 4, 3, 2, 1];
+  const files = o.orient === 'b' ? FILES.split('').reverse() : FILES.split('');
+  let h = '';
+  ranks.forEach((r, ri) => files.forEach((f, fi) => {
+    const sq = f + r, pc = o.pos[sq], light = (FILES.indexOf(f) + r) % 2 === 1;
+    let inner = '';
+    if (pc) { const w = pc === pc.toUpperCase(); inner += `<span class="pc ${w ? 'w' : 'b'}">${GL[pc.toLowerCase()]}${VS}</span>`; }
+    if (o.stars && o.stars.has(sq)) inner += STAR_SVG;
+    if (fi === 0) inner += `<span class="co r">${r}</span>`;
+    if (ri === 7) inner += `<span class="co f">${f}</span>`;
+    const name = (pc ? pieceName(pc) + ' ' : '') + sq;
+    h += `<button type="button" class="sq ${light ? 'l' : 'd'} ${(o.cls && o.cls[sq]) || ''}" data-sq="${sq}" aria-label="${name}">${inner}</button>`;
+  }));
+  el.innerHTML = h;
+  el.onclick = e => { const b = e.target.closest('.sq'); if (b && o.tap) o.tap(b.dataset.sq); };
+}
+function pieceName(pc) { const n = { k: 'король', q: 'ферзь', r: 'ладья', b: 'слон', n: 'конь', p: 'пешка' }[pc.toLowerCase()]; return (pc === pc.toUpperCase() ? 'белый ' : 'чёрный ') + n; }
+
+// ходы одной фигуры по геометрии (для заданий «куда может пойти» и «собери звёзды»)
+function geomTargets(pos, from) {
+  const pc = pos[from]; if (!pc) return [];
+  const white = pc === pc.toUpperCase(), t = pc.toLowerCase();
+  const f0 = FILES.indexOf(from[0]), r0 = +from[1], out = [];
+  const at = (f, r) => (f >= 0 && f < 8 && r >= 1 && r <= 8) ? FILES[f] + r : null;
+  const own = sq => pos[sq] && ((pos[sq] === pos[sq].toUpperCase()) === white);
+  const slide = dirs => dirs.forEach(([df, dr]) => { let f = f0 + df, r = r0 + dr, sq; while ((sq = at(f, r))) { if (own(sq)) break; out.push(sq); if (pos[sq]) break; f += df; r += dr; } });
+  const step = dirs => dirs.forEach(([df, dr]) => { const sq = at(f0 + df, r0 + dr); if (sq && !own(sq)) out.push(sq); });
+  const R = [[1, 0], [-1, 0], [0, 1], [0, -1]], B = [[1, 1], [1, -1], [-1, 1], [-1, -1]];
+  if (t === 'r') slide(R); else if (t === 'b') slide(B); else if (t === 'q') slide(R.concat(B));
+  else if (t === 'k') step(R.concat(B));
+  else if (t === 'n') step([[1, 2], [2, 1], [2, -1], [1, -2], [-1, -2], [-2, -1], [-2, 1], [-1, 2]]);
+  else if (t === 'p') {
+    const d = white ? 1 : -1, s1 = at(f0, r0 + d);
+    if (s1 && !pos[s1]) { out.push(s1); const s2 = at(f0, r0 + 2 * d); if ((white ? r0 === 2 : r0 === 7) && s2 && !pos[s2]) out.push(s2); }
+    [-1, 1].forEach(df => { const c = at(f0 + df, r0 + d); if (c && pos[c] && !own(c)) out.push(c); });
+  }
+  return out;
+}
+
+// ============ проведение заданий ============
+// mode: 'lesson' | 'test' | 'puzzle'
+function runTasks(tasks, cfg) {
+  let i = 0; const res = [];
+  const lay = document.createElement('div');
+  function show() {
+    stopSpeak();
+    const t = tasks[i];
+    const st = { tries: 0, solved: false, failed: false };
+    const needBoard = t.fen || t.t === 'star';
+    app.innerHTML = `
+      <div class="lesson">
+        <div>${needBoard ? '<div class="board" id="bd"></div>' : bigPicture(cfg)}</div>
+        <div class="panel">
+          <p class="mute" style="margin:0">${esc(cfg.title)}</p>
+          <div class="steps">${tasks.map((_, k) => `<i class="${k < i ? (res[k] ? 'ok' : 'on') : k === i ? 'on' : ''}"></i>`).join('')}</div>
+          <div class="q" id="q">${esc(t.q)}</div>
+          <div class="row" style="margin-bottom:10px">${sayBtn('say-q')}</div>
+          <div id="ctl"></div>
+          <div class="fb" id="fb" role="status"></div>
+          <div class="row">
+            <button class="btn" id="next" type="button" hidden>${i + 1 < tasks.length ? 'Дальше' : 'Готово'}</button>
+            ${cfg.mode === 'test' ? '<button class="btn sec" id="skip" type="button">Не знаю</button>' : ''}
+            <button class="btn sec" id="quit" type="button">Выйти</button>
+          </div>
+        </div>
+      </div>`;
+    $('#say-q') && ($('#say-q').onclick = () => speak(t.q));
+    $('#quit').onclick = () => go('home');
+    const fb = (msg, cls) => { const e = $('#fb'); e.textContent = msg; e.className = 'fb ' + (cls || ''); if (msg && cls === 'bad') { e.classList.add('shake'); } };
+    const finish = ok => {
+      if (st.solved || st.failed) return;
+      if (ok) { st.solved = true; fb(pick(PRAISE) + (st.tries === 0 && cfg.mode !== 'test' ? ' +1 звезда' : ''), 'good'); $('#fb').classList.add('pop'); }
+      else { st.failed = true; }
+      res[i] = ok && st.tries === 0;
+      if (cfg.mode === 'test') res[i] = ok;
+      const n = $('#next'); n.hidden = false; n.focus();
+      const sk = $('#skip'); if (sk) sk.hidden = true;
+      if (ok && S.auto) speak(pick(PRAISE));
+    };
+    const wrong = (msg, showAnswer) => {
+      st.tries++;
+      if (cfg.mode === 'test') { fb('Не страшно, идём дальше.', 'bad'); finish(false); if (showAnswer) showAnswer(); return; }
+      if (st.tries >= 3 && showAnswer) { fb('Смотри, как правильно.', 'bad'); showAnswer(); return; }
+      fb(msg || 'Попробуй ещё раз!', 'bad');
+      if (S.auto && msg) speak(msg);
+    };
+    $('#next').onclick = () => { i++; if (i < tasks.length) show(); else cfg.done(res); };
+    const sk = $('#skip'); if (sk) sk.onclick = () => { res[i] = false; i++; if (i < tasks.length) show(); else cfg.done(res); };
+    if (S.auto && cfg.speakFirst !== false) speak(t.q);
+    TASK[t.t](t, { st, fb, finish, wrong, cfg });
+  }
+  show();
+}
+function bigPicture(cfg) {
+  return `<div class="board" aria-hidden="true" style="opacity:.92" id="bd-pic"></div>`;
+}
+
+const TASK = {
+  quiz(t, h) {
+    const bd = $('#bd'); if (bd) drawBoard(bd, { pos: parseFen(t.fen), orient: 'w' });
+    else { const p = $('#bd-pic'); if (p) drawBoard(p, { pos: parseFen('rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w') }); }
+    $('#ctl').innerHTML = `<div class="opts">${t.opts.map((o, k) => `<button type="button" class="opt" data-k="${k}">${esc(o)}</button>`).join('')}</div>`;
+    $('#ctl').onclick = e => {
+      const b = e.target.closest('.opt'); if (!b || h.st.solved || h.st.failed) return;
+      const k = +b.dataset.k;
+      if (k === t.a) { b.classList.add('good'); h.finish(true); }
+      else { b.classList.add('bad'); h.wrong('Нет, подумай ещё.', () => { document.querySelector(`.opt[data-k="${t.a}"]`).classList.add('good'); h.finish(false); }); }
+    };
+  },
+  find(t, h) {
+    const pos = parseFen(t.fen), found = new Set(), cls = {};
+    const bd = $('#bd');
+    const draw = () => drawBoard(bd, { pos, orient: 'w', cls, tap });
+    function tap(sq) {
+      if (h.st.solved || h.st.failed) return;
+      if (t.ans.includes(sq)) { found.add(sq); cls[sq] = 'good'; draw(); if (found.size === t.ans.length) h.finish(true); else h.fb('Есть! Найди ещё.', 'good'); }
+      else { cls[sq] = 'wrong'; draw(); setTimeout(() => { if (cls[sq] === 'wrong') { delete cls[sq]; draw(); } }, 700);
+        h.wrong('Это клетка ' + sq + '. Попробуй ещё!', () => { t.ans.forEach(a => cls[a] = 'miss'); draw(); h.finish(false); }); }
+    }
+    draw();
+  },
+  squares(t, h) {
+    const pos = parseFen(t.fen), target = new Set(geomTargets(pos, t.from)), marked = new Set();
+    const bd = $('#bd'); let cls = {};
+    const draw = () => { const c = Object.assign({}, cls); c[t.from] = 'sel'; marked.forEach(s => c[s] = c[s] || 'mark'); drawBoard(bd, { pos, orient: 'w', cls: c, tap }); };
+    function tap(sq) { if (h.st.solved || h.st.failed || sq === t.from) return; cls = {}; marked.has(sq) ? marked.delete(sq) : marked.add(sq); draw(); }
+    $('#ctl').innerHTML = `<p class="note">Нажимай на клетки, чтобы отметить их. Потом нажми «Проверить».</p><div class="row"><button class="btn blue" id="chk" type="button">Проверить</button></div>`;
+    $('#chk').onclick = () => {
+      if (h.st.solved || h.st.failed) return;
+      const extra = [...marked].filter(s => !target.has(s)), miss = [...target].filter(s => !marked.has(s));
+      if (!extra.length && !miss.length) { cls = {}; marked.forEach(s => cls[s] = 'good'); draw(); h.finish(true); $('#chk').hidden = true; return; }
+      cls = {}; extra.forEach(s => cls[s] = 'wrong'); draw();
+      const msg = (extra.length ? 'Красные клетки лишние. ' : '') + (miss.length ? 'Ещё не все клетки найдены.' : '');
+      h.wrong(msg, () => { cls = {}; target.forEach(s => cls[s] = marked.has(s) ? 'good' : 'miss'); extra.forEach(s => cls[s] = 'wrong'); draw(); $('#chk').hidden = true; h.finish(false); });
+    };
+    draw();
+  },
+  star(t, h) {
+    const pos = parseFen(t.fen), stars = new Set(t.stars); let cur = t.from, moves = 0, showDots = false;
+    const bd = $('#bd');
+    const draw = () => { const c = {}; c[cur] = 'sel'; if (showDots) geomTargets(pos, cur).forEach(s => c[s] = 'dot'); drawBoard(bd, { pos, orient: 'w', cls: c, stars, tap }); };
+    function tap(sq) {
+      if (h.st.solved) return;
+      if (sq === cur) return;
+      if (!geomTargets(pos, cur).includes(sq)) { showDots = true; draw(); h.fb('Так эта фигура не ходит. Точки показывают, куда можно.', 'bad'); return; }
+      pos[sq] = pos[cur]; delete pos[cur]; cur = sq; moves++;
+      if (stars.has(sq)) { stars.delete(sq); h.fb(stars.size ? 'Звезда! Осталось: ' + stars.size : '', 'good'); }
+      draw();
+      if (!stars.size) h.finish(true);
+    }
+    $('#ctl').innerHTML = `<p class="note">Нажимай на клетку, куда пойдёт фигура.</p>`;
+    draw();
+  },
+  move(t, h) { moveTask(t, h); }
+};
+
+function moveTask(t, h) {
+  const g = new Chess(t.fen);
+  const orient = fenToMove(t.fen);
+  const bd = $('#bd');
+  let sel = null, cls = {}, last = null, busy = false;
+  const lessonDots = h.cfg.mode !== 'test';
+  const checkSq = () => { if (!g.in_check()) return null; const b = g.board(); for (let r = 0; r < 8; r++) for (let f = 0; f < 8; f++) { const p = b[r][f]; if (p && p.type === 'k' && p.color === g.turn()) return FILES[f] + (8 - r); } return null; };
+  function draw() {
+    const c = Object.assign({}, cls);
+    if (last) { c[last[0]] = (c[last[0]] || '') + ' last'; c[last[1]] = (c[last[1]] || '') + ' last'; }
+    const k = checkSq(); if (k) c[k] = (c[k] || '') + ' check';
+    if (sel) { c[sel] = 'sel'; if (lessonDots) g.moves({ square: sel, verbose: true }).forEach(m => c[m.to] = (c[m.to] || '') + (m.captured ? ' cap' : ' dot')); }
+    drawBoard(bd, { pos: parseFen(g.fen()), orient, cls: c, tap });
+  }
+  let phase = 1;
+  const isSafe = () => !dangers(g).length && !mateMoves(g).length;
+  function solutions() {
+    const ms = g.moves({ verbose: true }).filter(m => !t.piece || m.piece === t.piece);
+    const uci = m => m.from + m.to + (m.promotion || '');
+    if (t.goal === 'list') return t.ans.map(a => ({ from: a.slice(0, 2), to: a.slice(2, 4) }));
+    const goal = t.goal === 'mate2' ? (phase === 2 ? 'mate' : 'mate2') : t.goal;
+    return ms.filter(m => { g.move(m); const ok = goal === 'mate' ? g.in_checkmate() : goal === 'check' ? g.in_check() : goal === 'safe' ? isSafe() : goal === 'mate2' ? forcedMate1(g) : true; g.undo(); return ok; }).map(m => ({ from: m.from, to: m.to, u: uci(m) }));
+  }
+  function showAnswer() { const s = solutions()[0]; if (s) { cls = {}; cls[s.from] = 'hint'; cls[s.to] = 'hint'; sel = null; draw(); } h.finish(false); }
+  function attempt(m) {
+    const mv = g.move(m); if (!mv) return;
+    const u = mv.from + mv.to + (mv.promotion || '');
+    let ok = false, msg = t.hint || 'Не то. Подумай ещё!', warnSq = null;
+    if (t.piece && mv.piece !== t.piece) { g.undo(); h.fb('В этом задании нужно сходить: ' + PN[t.piece] + '.', 'bad'); sel = null; draw(); return; }
+    if (t.goal === 'mate2' && phase === 2) { ok = g.in_checkmate(); if (!ok) msg = g.in_check() ? 'Это шах, но не мат. Ищи мат!' : 'Здесь есть мат в один ход. Найди его!'; }
+    else if (t.goal === 'mate2') {
+      if (g.in_checkmate()) ok = true;
+      else if (forcedMate1(g)) {
+        last = [mv.from, mv.to]; sel = null; cls = {}; draw(); busy = true;
+        h.fb('Хороший ход! Теперь соперник отвечает…', 'good');
+        setTimeout(() => {
+          const rs = g.moves({ verbose: true }); const r = rs[Math.floor(Math.random() * rs.length)];
+          g.move(r); last = [r.from, r.to]; phase = 2; busy = false; draw();
+          h.fb('Соперник сыграл ' + ruSan(r.san) + '. Теперь поставь мат!', '');
+          const q = $('#q'); if (q) q.textContent = 'Соперник ответил ' + ruSan(r.san) + '. Поставь мат!';
+          if (S.auto) speak('Теперь поставь мат!');
+        }, 800);
+        return;
+      } else msg = g.in_check() ? 'Шах есть, но после ответа соперника мата не будет. Подумай ещё.' : (t.hint || 'После этого хода соперник спасётся. Подумай ещё.');
+    }
+    else if (t.goal === 'safe') {
+      const d = dangers(g), mm = mateMoves(g);
+      ok = !d.length && !mm.length;
+      if (mm.length) msg = 'Осторожно! После этого хода соперник ставит мат.';
+      else if (d.length) { msg = 'Теперь соперник возьмёт ' + PNacc[d[0].p] + ' на ' + d[0].sq + '. Найди безопасный ход.'; warnSq = d[0].sq; }
+    }
+    else if (t.goal === 'mate') { ok = g.in_checkmate(); if (!ok && g.in_stalemate()) msg = 'Это пат — ничья! Нужен шах, от которого нельзя спастись.'; else if (!ok && g.in_check()) msg = 'Это шах, но король может спастись. Ищи мат!'; }
+    else if (t.goal === 'check') ok = g.in_check();
+    else if (t.goal === 'any') ok = true;
+    else ok = t.ans.includes(u) || (t.ans.includes(u.slice(0, 4)) && !mv.promotion);
+    last = [mv.from, mv.to]; sel = null; cls = {}; if (warnSq) cls[warnSq] = 'wrong'; draw();
+    if (ok) { h.finish(true); return; }
+    if (warnSq) h.fb(msg, 'bad');
+    busy = true;
+    setTimeout(() => { g.undo(); last = null; busy = false; cls = {}; draw(); h.wrong(msg, showAnswer); }, warnSq ? 1500 : 900);
+  }
+  function tap(sq) {
+    if (busy || h.st.solved || h.st.failed) return;
+    const p = g.get(sq);
+    if (sel) {
+      const ms = g.moves({ square: sel, verbose: true }).filter(m => m.to === sq);
+      if (ms.length) {
+        if (ms.some(m => m.promotion)) { promo(c => attempt({ from: sel, to: sq, promotion: c })); return; }
+        attempt({ from: sel, to: sq }); return;
+      }
+      if (p && p.color === g.turn()) { sel = sq; draw(); return; }
+      const pc = g.get(sel);
+      sel = null; draw();
+      h.fb(g.in_check() ? 'Королю шах! Сначала спаси короля.' : (pc && pc.type === 'k' && pinnedHint(sel, sq)) || 'Так ходить нельзя. Выбери другой ход.', 'bad');
+      return;
+    }
+    if (p && p.color === g.turn()) { sel = sq; draw(); h.fb('', ''); }
+  }
+  function pinnedHint() { return 'Туда король пойти не может — там его побьют.'; }
+  function promo(cb) {
+    const white = g.turn() === 'w';
+    const ctl = $('#ctl');
+    ctl.innerHTML = `<p><b>Во что превратить пешку?</b></p><div class="promo">${['q', 'r', 'b', 'n'].map(c => `<button type="button" data-c="${c}" aria-label="${pieceName(white ? c.toUpperCase() : c)}" style="color:${white ? '#fff' : '#1d1d1d'};-webkit-text-stroke:1.2px #1d1d1d">${GL[c]}${VS}</button>`).join('')}</div>`;
+    ctl.onclick = e => { const b = e.target.closest('[data-c]'); if (!b) return; ctl.innerHTML = ''; ctl.onclick = null; cb(b.dataset.c); };
+  }
+  $('#ctl').innerHTML = `<p class="note">${orient === 'b' ? 'Ты играешь чёрными. ' : ''}Нажми на свою фигуру, потом на клетку, куда она пойдёт.</p>`;
+  draw();
+}
+
+// ============ экраны ============
+function go(v, arg) { view = v; stopSpeak(); window.scrollTo(0, 0); chips(); (V[v] || V.home)(arg); }
+$('#home-btn').onclick = () => go('home');
+
+const HERO_FEN = 'r1bqkb1r/pppp1ppp/2n2n2/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4';
+const V = {
+  welcome() {
+    view = 'welcome';
+    app.innerHTML = `
+      <section class="hero">
+        <div>
+          <h1>Научимся играть в шахматы — шаг за шагом</h1>
+          <p class="big">Сначала наставник проверит, что ты уже знаешь. Потом будет учить по порядку: от первых ходов до мата и правил турнира.</p>
+          <div class="card" style="margin:18px 0">
+            <div class="field"><label for="f-name">Как тебя зовут?</label><input id="f-name" autocomplete="off" maxlength="30" value="${esc(S.name)}"></div>
+            <div class="field"><label for="f-tour">Дата турнира (заполняет взрослый)</label><input id="f-tour" type="date" value="${esc(S.tour)}"></div>
+          </div>
+          <div class="row">
+            <button class="btn" id="b-test" type="button">Проверить мой уровень</button>
+            <button class="btn sec" id="b-zero" type="button">Начать с самого начала</button>
+          </div>
+        </div>
+        <div class="board art" id="bd-hero" aria-hidden="true"></div>
+      </section>`;
+    drawBoard($('#bd-hero'), { pos: parseFen(HERO_FEN), orient: 'w' });
+    const keep = () => { S.name = $('#f-name').value.trim(); S.tour = $('#f-tour').value; };
+    $('#b-test').onclick = () => { keep(); save(); go('test'); };
+    $('#b-zero').onclick = () => { keep(); S.placed = true; S.known = {}; save(); go('home'); };
+  },
+  home() {
+    if (!S.placed) return V.welcome();
+    const nx = nextLesson(1), nx2 = nextLesson(2); const d = daysTo(S.tour);
+    const i2 = nx2 ? C.indexOf(nx2.m) : -1; const open2 = i2 >= 0 && modOpen(i2);
+    const opDue = OP.slice().sort((a, b) => (repOf(a.id).clean >= 3) - (repOf(b.id).clean >= 3) || String(repOf(a.id).last || '').localeCompare(String(repOf(b.id).last || '')))[0];
+    const doneL = Object.values(S.les).filter(x => x.done).length;
+    const allL = C.reduce((s, m) => s + m.lessons.length, 0);
+    const knownL = C.filter(m => S.known[m.id]).reduce((s, m) => s + m.lessons.length, 0);
+    app.innerHTML = `
+      <section class="hero">
+        <div>
+          <h1>${S.name ? 'Привет, ' + esc(S.name) + '!' : 'Привет, шахматист!'}</h1>
+          <p class="big">${nx ? 'Урок по основам: <b>' + esc(nx.l.title) + '</b>' : 'Основы пройдены!'}${open2 ? '<br>Мастерство: <b>' + esc(nx2.l.title) + '</b>' : ''}${opDue ? '<br>Дебют дня: <b>' + esc(opDue.title) + '</b>' : ''}</p>
+          <div class="stats">
+            <div class="stat"><b>${totalStars()}</b><span>звёзд</span></div>
+            <div class="stat"><b>${doneL + knownL} из ${allL}</b><span>уроков</span></div>
+            ${d !== null && d >= 0 ? `<div class="stat"><b>${d}</b><span>${plural(d, 'день', 'дня', 'дней')} до турнира</span></div>` : ''}
+          </div>
+          <div class="row">
+            ${nx ? '<button class="btn" id="b-go" type="button">Урок по основам</button>' : ''}
+            ${open2 ? '<button class="btn" id="b-go2" type="button">Урок мастерства</button>' : ''}
+            ${opDue ? '<button class="btn sec" id="b-op" type="button">Дебют дня</button>' : ''}
+            <button class="btn sec" id="b-puz" type="button">Задачи дня</button>
+            <button class="btn sec" id="b-play" type="button">Играть</button>
+          </div>
+        </div>
+        <div class="board art" id="bd-hero" aria-hidden="true"></div>
+      </section>
+      ${[1, 2].map(tr => `<h2>${tr === 1 ? 'Основы' : 'Мастерство: учимся думать'}</h2>
+      ${tr === 2 ? '<p class="mute">Как думать перед ходом, стратегия, мат в 2 хода и важные эндшпили.' + (modOpen(C.findIndex(x => trackOf(x) === 2)) ? '' : ' Откроется, когда пройдена ступень «Как ходят фигуры».') + '</p>' : ''}
+      <div class="path">${C.map((m, i) => {
+        if (trackOf(m) !== tr) return '';
+        const done = modDone(m), open = modOpen(i), cur = (nx && nx.m === m) || (nx2 && nx2.m === m);
+        const n = C.filter(x => trackOf(x) === tr).indexOf(m) + 1;
+        return `<button type="button" class="mod ${done ? 'done' : ''} ${cur ? 'cur' : ''} ${open ? '' : 'lock'}" data-m="${i}">
+          <span class="ic">${GL[m.icon.toLowerCase()]}${VS}</span>
+          <span style="flex:1"><span class="mute" style="font-size:13px">Ступень ${n}${S.known[m.id] ? ' · уже знаешь' : ''}</span><b>${esc(m.title)}</b><span class="bar"><i style="width:${Math.round(modProgress(m) * 100)}%"></i></span></span>
+        </button>`; }).join('')}</div>`).join('')}
+      <h2>Дебюты: учим наизусть</h2>
+      <p class="mute">Дебют — это начало партии. Выучи ходы и зачем они делаются. Сыграй дебют по памяти без ошибок 3 раза — и он выучен.</p>
+      <div class="path" id="op-list">${OP.map(o => opCard(o)).join('')}</div>
+      <h2>Ещё</h2>
+      <div class="tools">
+        <button class="tool" id="t-puz" type="button"><span class="ic">${GL.q}${VS}</span><span><b>Задачи дня</b><span>6 заданий на повторение</span></span></button>
+        <button class="tool" id="t-play" type="button"><span class="ic">${GL.n}${VS}</span><span><b>Играть с компьютером</b><span>3 уровня силы</span></span></button>
+        <button class="tool" id="t-par" type="button"><span class="ic">${GL.k}${VS}</span><span><b>Для родителей</b><span>Прогресс и план до турнира</span></span></button>
+      </div>`;
+    drawBoard($('#bd-hero'), { pos: parseFen(HERO_FEN), orient: 'w' });
+    if (nx) $('#b-go').onclick = () => go('module', C.indexOf(nx.m));
+    if (open2) $('#b-go2').onclick = () => go('module', i2);
+    if (opDue) $('#b-op').onclick = () => go('opening', opDue.id);
+    $('#op-list').onclick = e => { const b = e.target.closest('.mod'); if (b) go('opening', b.dataset.o); };
+    $('#b-puz').onclick = $('#t-puz').onclick = () => go('puzzles');
+    $('#b-play').onclick = $('#t-play').onclick = () => go('play');
+    $('#t-par').onclick = () => go('parent');
+    app.querySelectorAll('.path').forEach(el => { if (el.id === 'op-list') return; el.onclick = e => {
+      const b = e.target.closest('.mod'); if (!b) return; const i = +b.dataset.m;
+      if (!modOpen(i)) { b.classList.add('shake'); setTimeout(() => b.classList.remove('shake'), 400); return; }
+      go('module', i);
+    }; });
+  },
+  module(i) {
+    const m = C[i];
+    app.innerHTML = `
+      <p class="mute" style="margin:0">${trackOf(m) === 2 ? 'Мастерство' : 'Основы'} · ступень ${C.filter(x => trackOf(x) === trackOf(m)).indexOf(m) + 1}</p>
+      <h1>${esc(m.title)}</h1>
+      ${S.known[m.id] ? '<p class="mute">Проверка показала, что ты это уже знаешь. Можно повторить.</p>' : ''}
+      <div class="path" style="margin-top:16px">${m.lessons.map((l, k) => { const r = S.les[l.id]; return `
+        <button type="button" class="mod ${r && r.done ? 'done' : ''}" data-l="${k}">
+          <span class="ic">${k + 1}</span>
+          <span style="flex:1"><b>${esc(l.title)}</b><span class="mute" style="font-size:14px">${r && r.done ? 'Пройден · звёзд: ' + r.stars + ' из ' + l.tasks.length : l.tasks.length + ' ' + plural(l.tasks.length, 'задание', 'задания', 'заданий')}</span></span>
+        </button>`; }).join('')}</div>
+      <div class="row" style="margin-top:20px"><button class="btn sec" id="back" type="button">На главную</button></div>`;
+    app.querySelectorAll('.mod .ic').forEach(e => e.style.fontFamily = 'Nunito');
+    $('#back').onclick = () => go('home');
+    app.querySelector('.path').onclick = e => { const b = e.target.closest('.mod'); if (b) go('intro', { mi: i, li: +b.dataset.l }); };
+  },
+  intro({ mi, li }) {
+    const m = C[mi], l = m.lessons[li];
+    const demo = l.tasks.find(t => t.fen && t.t !== 'quiz') || l.tasks.find(t => t.fen);
+    app.innerHTML = `
+      <div class="lesson">
+        <div>${demo ? '<div class="board" id="bd"></div>' : ''}</div>
+        <div class="intro">
+          <p class="mute" style="margin:0">${esc(m.title)} · урок ${li + 1}</p>
+          <h1>${esc(l.title)}</h1>
+          ${l.text.map(p => `<p>${esc(p)}</p>`).join('')}
+          <div class="row" style="margin-top:16px">
+            ${sayBtn('say-l', 'Прочитать вслух')}
+            <button class="btn" id="start" type="button">Начать задания</button>
+          </div>
+        </div>
+      </div>`;
+    if (demo) {
+      const pos = parseFen(demo.fen), cls = {};
+      if (demo.t === 'squares') { cls[demo.from] = 'sel'; geomTargets(pos, demo.from).forEach(s => cls[s] = 'dot'); }
+      drawBoard($('#bd'), { pos, orient: demo.t === 'move' ? fenToMove(demo.fen) : 'w', cls, stars: demo.stars ? new Set(demo.stars) : null });
+    }
+    const all = l.title + '. ' + l.text.join(' ');
+    $('#say-l') && ($('#say-l').onclick = () => speak(all));
+    if (S.auto) speak(all);
+    $('#start').onclick = () => runTasks(l.tasks, { title: l.title, mode: 'lesson', done: res => {
+      const stars = res.filter(Boolean).length; const prev = S.les[l.id];
+      S.les[l.id] = { done: true, stars: Math.max(stars, prev ? prev.stars : 0), at: today() };
+      markDay(); save();
+      const nextL = m.lessons[li + 1] ? { mi, li: li + 1 } : (C[mi + 1] ? { mi: mi + 1, li: 0 } : null);
+      app.innerHTML = `<div class="done-box card">
+        <div class="st pop">${'★'.repeat(Math.max(1, Math.round(stars / l.tasks.length * 3)))}</div>
+        <h1>Урок пройден!</h1>
+        <p class="big">Звёзд за урок: <b>${stars}</b> из ${l.tasks.length}</p>
+        <div class="row" style="justify-content:center">
+          ${nextL ? '<button class="btn" id="nx" type="button">Следующий урок</button>' : ''}
+          <button class="btn sec" id="again" type="button">Пройти ещё раз</button>
+          <button class="btn sec" id="hm" type="button">На главную</button>
+        </div></div>`;
+      if (S.auto) speak('Урок пройден! Молодец!');
+      if (nextL) $('#nx').onclick = () => go('intro', nextL);
+      $('#again').onclick = () => go('intro', { mi, li });
+      $('#hm').onclick = () => go('home');
+    } });
+  },
+  test() {
+    const P = window.PLACEMENT;
+    app.innerHTML = `<div class="card done-box"><h1>Проверка уровня</h1>
+      <p class="big">Будет ${P.length} заданий — от простых к сложным. Если не знаешь ответ, нажми «Не знаю». Это не экзамен, а знакомство!</p>
+      <button class="btn" id="go" type="button">Начать</button></div>`;
+    $('#go').onclick = () => runTasks(P, { title: 'Проверка уровня', mode: 'test', done: res => {
+      const byMod = {};
+      P.forEach((t, k) => { byMod[t.m] = (byMod[t.m] !== false) && !!res[k]; });
+      S.known = {}; let start = null;
+      for (const m of C) { if (!(m.id in byMod)) { if (start === null) start = m; continue; } if (byMod[m.id] && start === null) S.known[m.id] = true; else if (start === null) start = m; }
+      S.placed = true; markDay(); save();
+      const right = res.filter(Boolean).length;
+      app.innerHTML = `<div class="card">
+        <h1>Готово! Правильных ответов: ${right} из ${P.length}</h1>
+        <p class="big">${start ? 'Начинаем со ступени «' + esc(start.title) + '».' : 'Ты знаешь всё, что проверяли! Повтори правила турнира и решай задачи.'}</p>
+        <table><tbody>${C.map(m => `<tr><td>${esc(m.title)}</td><td>${m.id in byMod ? (byMod[m.id] ? 'Знаешь' : 'Будем учить') : 'Будем учить'}</td></tr>`).join('')}</tbody></table>
+        <div class="row" style="margin-top:18px"><button class="btn" id="hm" type="button">К урокам</button></div></div>`;
+      if (S.auto) speak('Готово! Правильных ответов ' + right + ' из ' + P.length + '.');
+      $('#hm').onclick = () => go('home');
+    } });
+  },
+  puzzles() {
+    const pool = [];
+    C.forEach((m, mi) => { if (!modDone(m) && !(S.les[m.lessons[0].id])) return; m.lessons.forEach(l => { if (S.known[m.id] || (S.les[l.id] && S.les[l.id].done)) l.tasks.forEach(t => { if (t.t !== 'quiz' || t.fen) pool.push(t); }); }); });
+    const mates = shuffle(window.MATE_POOL).slice(0, 3).map(f => ({ t: 'move', q: 'Поставь мат в один ход.', fen: f, goal: 'mate' }));
+    let set = shuffle(pool).slice(0, 3).concat(mates);
+    if (set.length < 6) set = set.concat(shuffle(C[1].lessons.flatMap(l => l.tasks)).slice(0, 6 - set.length));
+    set = shuffle(set);
+    runTasks(set, { title: 'Задачи дня', mode: 'puzzle', done: res => {
+      const n = res.filter(Boolean).length; S.puz += n; markDay(); save();
+      app.innerHTML = `<div class="done-box card"><div class="st pop">${'★'.repeat(Math.max(1, Math.round(n / set.length * 3)))}</div>
+        <h1>Задачи решены!</h1><p class="big">С первой попытки: <b>${n}</b> из ${set.length}. Звёзд добавлено: ${n}.</p>
+        <div class="row" style="justify-content:center"><button class="btn" id="more" type="button">Ещё задачи</button><button class="btn sec" id="hm" type="button">На главную</button></div></div>`;
+      $('#more').onclick = () => go('puzzles'); $('#hm').onclick = () => go('home');
+    } });
+  },
+  play() { playView(); },
+  opening(id) { openingView(OP.find(o => o.id === id) || OP[0]); },
+  parent() { parentView(); }
+};
+
+// ============ игра с компьютером ============
+function evaluate(g) {
+  const b = g.board(); let s = 0;
+  for (let r = 0; r < 8; r++) for (let f = 0; f < 8; f++) {
+    const p = b[r][f]; if (!p) continue;
+    let v = VAL[p.type];
+    const cd = Math.max(Math.abs(f - 3.5), Math.abs(r - 3.5));
+    if (p.type === 'n' || p.type === 'b') v += (3.5 - cd) * 8;
+    if (p.type === 'p') { const adv = p.color === 'w' ? 6 - r : r - 1; v += adv * 6 + (f > 1 && f < 6 ? 6 : 0); }
+    if (p.type === 'q') v += (3.5 - cd) * 2;
+    s += p.color === 'w' ? v : -v;
+  }
+  return s;
+}
+function order(ms) { return ms.sort((a, b) => (b.captured ? VAL[b.captured] * 10 - VAL[a.piece] : 0) - (a.captured ? VAL[a.captured] * 10 - VAL[b.piece] : 0)); }
+function negamax(g, depth, alpha, beta) {
+  if (g.in_checkmate()) return -100000 - depth;
+  if (g.in_draw() || g.in_stalemate()) return 0;
+  if (depth === 0) { const e = evaluate(g); return g.turn() === 'w' ? e : -e; }
+  const ms = order(g.moves({ verbose: true }));
+  let best = -Infinity;
+  for (const m of ms) { g.move(m); const v = -negamax(g, depth - 1, -beta, -alpha); g.undo(); if (v > best) best = v; if (v > alpha) alpha = v; if (alpha >= beta) break; }
+  return best;
+}
+function bestMove(g, depth, noise) {
+  const ms = order(g.moves({ verbose: true })); let best = null, bv = -Infinity;
+  for (const m of ms) { g.move(m); const v = -negamax(g, depth - 1, -Infinity, Infinity) + (noise ? Math.random() * noise : 0); g.undo(); if (v > bv) { bv = v; best = m; } }
+  return best;
+}
+function engineMove(g, lvl) {
+  const ms = g.moves({ verbose: true }); if (!ms.length) return null;
+  if (lvl === 1) { if (Math.random() < 0.5) return pick(ms); return bestMove(g, 1, 60); }
+  if (lvl === 2) return bestMove(g, 2, 25);
+  return bestMove(g, 3, 4);
+}
+function playView() {
+  const P = { color: 'w', lvl: 1, dots: true, coach: true };
+  let g = new Chess(), sel = null, last = null, thinking = false, over = false, hint = null, marks = {}, review = [], chance = null, warned = null;
+  function setup() {
+    app.innerHTML = `<div class="card" style="max-width:680px">
+      <h1>Игра с компьютером</h1>
+      <p class="mute">Играй, как на турнире: думай перед каждым ходом. «Что хочет соперник? Что могу я? Не зеваю ли я?»</p>
+      <p><b>Твой цвет</b></p><div class="lvl" id="col"><button type="button" data-v="w" class="on">Белые</button><button type="button" data-v="b">Чёрные</button></div>
+      <p style="margin-top:14px"><b>Сила компьютера</b></p><div class="lvl" id="lv"><button type="button" data-v="1" class="on">Малыш</button><button type="button" data-v="2">Ученик</button><button type="button" data-v="3">Мастер</button></div>
+      <p style="margin-top:14px"><b>Тренер рядом</b> <span class="note">— предупредит, если ты зеваешь фигуру, и разберёт партию</span></p><div class="lvl" id="co"><button type="button" data-v="1" class="on">Да</button><button type="button" data-v="0">Нет</button></div>
+      <p style="margin-top:14px"><b>Показывать, куда можно ходить</b></p><div class="lvl" id="dt"><button type="button" data-v="1" class="on">Да</button><button type="button" data-v="0">Нет, как на турнире</button></div>
+      <div class="row" style="margin-top:20px"><button class="btn" id="start" type="button">Начать партию</button><button class="btn sec" id="hm" type="button">На главную</button></div></div>`;
+    const grp = (id, fn) => $('#' + id).onclick = e => { const b = e.target.closest('button'); if (!b) return; $('#' + id).querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b)); fn(b.dataset.v); };
+    grp('col', v => P.color = v); grp('lv', v => P.lvl = +v); grp('dt', v => P.dots = v === '1'); grp('co', v => P.coach = v === '1');
+    $('#start').onclick = start; $('#hm').onclick = () => go('home');
+  }
+  function start() {
+    g = new Chess(); sel = null; last = null; over = false; hint = null; marks = {}; review = []; chance = null; warned = null;
+    app.innerHTML = `<div class="lesson"><div><div class="board" id="bd"></div></div>
+      <div class="panel"><h1>Партия</h1><p class="mute">Ты играешь ${P.color === 'w' ? 'белыми' : 'чёрными'} · ${['', 'Малыш', 'Ученик', 'Мастер'][P.lvl]}${P.coach ? ' · тренер рядом' : ''}</p>
+      <div class="fb" id="fb" role="status"></div><div id="ctl"></div>
+      <div class="row"><button class="btn blue" id="threat" type="button">Что хочет соперник?</button><button class="btn sec" id="hint" type="button">Подсказка</button></div>
+      <div class="row" style="margin-top:10px"><button class="btn sec" id="undo" type="button">Вернуть ход</button><button class="btn sec" id="new" type="button">Новая партия</button></div>
+      <p class="note" style="margin-top:14px">Ходов сделано: <span id="mn">0</span></p>
+      <div id="rev"></div></div></div>`;
+    $('#hint').onclick = () => { if (over || thinking || g.turn() !== P.color) return; const m = bestMove(g, 2, 0); if (m) { hint = [m.from, m.to]; marks = {}; draw(); say('Посмотри на подсвеченные клетки.'); } };
+    $('#threat').onclick = showThreats;
+    $('#undo').onclick = () => { if (thinking) return; g.undo(); if (g.turn() !== P.color) g.undo(); over = false; last = null; sel = null; hint = null; marks = {}; $('#ctl').innerHTML = ''; draw(); say(''); scan(); };
+    $('#new').onclick = setup;
+    draw(); status();
+    if (P.color === 'b') compute(); else scan();
+  }
+  const say = (m, c) => { const e = $('#fb'); if (e) { e.textContent = m; e.className = 'fb ' + (c || ''); } };
+  function kingSq() { if (!g.in_check()) return null; const b = g.board(); for (let r = 0; r < 8; r++) for (let f = 0; f < 8; f++) { const p = b[r][f]; if (p && p.type === 'k' && p.color === g.turn()) return FILES[f] + (8 - r); } return null; }
+  function draw() {
+    const c = Object.assign({}, marks);
+    if (last) { c[last[0]] = (c[last[0]] || '') + ' last'; c[last[1]] = (c[last[1]] || '') + ' last'; }
+    if (hint) { c[hint[0]] = 'hint'; c[hint[1]] = 'hint'; }
+    const k = kingSq(); if (k) c[k] = (c[k] || '') + ' check';
+    if (sel) { c[sel] = 'sel'; if (P.dots) g.moves({ square: sel, verbose: true }).forEach(m => c[m.to] = (c[m.to] || '') + (m.captured ? ' cap' : ' dot')); }
+    drawBoard($('#bd'), { pos: parseFen(g.fen()), orient: P.color, cls: c, tap });
+    const mn = $('#mn'); if (mn) mn.textContent = Math.ceil(g.history().length / 2);
+  }
+  // что было возможно перед ходом ребёнка — для разбора
+  function scan() {
+    chance = null; if (over || g.turn() !== P.color) return;
+    const mm = mateMoves(g); if (mm.length) { chance = { kind: 'mate', m: mm[0], fen: g.fen() }; return; }
+    let best = null;
+    for (const m of g.moves({ verbose: true })) {
+      if (!m.captured) continue;
+      g.move(m); const back = g.moves({ verbose: true }).some(r => r.to === m.to); g.undo();
+      const gain = back ? VAL[m.captured] - VAL[m.piece] : VAL[m.captured];
+      if (gain >= 200 && (!best || gain > best.gain)) best = { m, gain };
+    }
+    if (best) chance = { kind: 'take', m: best.m, gain: best.gain, fen: g.fen() };
+  }
+  function showThreats() {
+    if (over || thinking || g.turn() !== P.color) return;
+    if (g.in_check()) { say('Тебе шах! Сначала спаси короля.', 'bad'); return; }
+    const n = nullMove(g); if (!n) return;
+    marks = {}; hint = null;
+    const mm = mateMoves(n), ds = dangers(n);
+    let msg;
+    if (mm.length) { marks[mm[0].to] = 'wrong'; msg = 'Соперник угрожает мат ходом ' + ruSan(mm[0].san) + '! Защищайся.'; }
+    else if (ds.length) { ds.forEach(d => marks[d.sq] = 'wrong'); msg = 'Соперник может взять: ' + ds.map(d => PNacc[d.p] + ' на ' + d.sq).join(', ') + '. Спаси!'; }
+    else msg = 'Прямых угроз нет. Подумай: какую фигуру улучшить? Что атаковать?';
+    draw(); say(msg, mm.length || ds.length ? 'bad' : 'good'); if (S.auto) speak(msg);
+  }
+  function status() {
+    if (g.game_over()) {
+      over = true; let msg, res;
+      if (g.in_checkmate()) { const youWin = g.turn() !== P.color; msg = youWin ? 'Мат! Ты победил!' : 'Тебе поставили мат. Ничего, в следующий раз получится!'; res = youWin ? 'w' : 'l'; }
+      else { msg = g.in_stalemate() ? 'Пат — ничья.' : g.insufficient_material() ? 'Ничья: мало фигур, чтобы поставить мат.' : 'Ничья.'; res = 'd'; }
+      say(msg, res === 'w' ? 'good' : res === 'l' ? 'bad' : '');
+      S.games[res]++; markDay(); save(); if (S.auto) speak(msg);
+      showReview();
+      return;
+    }
+    if (g.in_check()) say(g.turn() === P.color ? 'Тебе шах! Спаси короля.' : 'Шах!', g.turn() === P.color ? 'bad' : 'good');
+  }
+  function showReview() {
+    if (!P.coach) return;
+    const el = $('#rev'); if (!el) return;
+    if (!review.length) { el.innerHTML = '<div class="card" style="margin-top:14px"><h2 style="margin-top:0">Разбор тренера</h2><p>Ты не зевал фигуры и не пропускал взятия. Отличная партия!</p></div>'; return; }
+    el.innerHTML = `<div class="card" style="margin-top:14px"><h2 style="margin-top:0">Разбор тренера</h2>
+      <p class="mute">Нажми на момент, чтобы увидеть его на доске.</p>
+      <div class="opts">${review.map((r, k) => `<button type="button" class="opt" data-r="${k}" style="font-size:16px">Ход ${r.n}: ${esc(r.text)}</button>`).join('')}</div>
+      <div class="row" style="margin-top:10px"><button class="btn sec" id="rv-back" type="button">Вернуть итог партии</button></div></div>`;
+    el.querySelector('.opts').onclick = e => {
+      const b = e.target.closest('[data-r]'); if (!b) return; const r = review[+b.dataset.r];
+      const c = {}; c[r.from] = 'hint'; c[r.to] = 'hint';
+      drawBoard($('#bd'), { pos: parseFen(r.fen), orient: P.color, cls: c });
+      say(r.text, ''); if (S.auto) speak(r.text);
+    };
+    $('#rv-back').onclick = () => { marks = {}; draw(); };
+  }
+  function compute() {
+    thinking = true; say('Компьютер думает…');
+    setTimeout(() => {
+      const m = engineMove(g, P.lvl); if (m) { g.move(m); last = [m.from, m.to]; }
+      thinking = false; say(''); marks = {}; draw(); status(); scan();
+    }, 350);
+  }
+  function makeMove(m) {
+    const before = chance, fenBefore = g.fen(), moveNo = Math.floor(g.history().length / 2) + 1;
+    const mv = g.move(m); if (!mv) return;
+    last = [mv.from, mv.to]; sel = null; hint = null; marks = {}; draw(); say('');
+    if (P.coach && !g.game_over()) {
+      // упущенная возможность
+      if (before && before.kind === 'mate' && !g.in_checkmate()) review.push({ n: moveNo, fen: fenBefore, from: before.m.from, to: before.m.to, text: 'Был мат в 1 ход: ' + ruSan(before.m.san) + '.' });
+      else if (before && before.kind === 'take') {
+        const got = mv.captured ? VAL[mv.captured] : 0;
+        if (got < before.gain - 100) review.push({ n: moveNo, fen: fenBefore, from: before.m.from, to: before.m.to, text: 'Можно было выиграть ' + PNacc[before.m.captured] + ': ' + ruSan(before.m.san) + '.' });
+      }
+      // зевок после хода
+      const gained = (mv.captured ? VAL[mv.captured] : 0) + (mv.promotion ? VAL[mv.promotion] - 100 : 0);
+      const mm = mateMoves(g), ds = dangers(g).filter(d => d.loss - gained >= 200);
+      const key = mm.length ? 'mate' : ds.length ? ds[0].sq + ds[0].p : null;
+      if (key && key !== warned) {
+        const text = mm.length ? 'Стоп! После этого хода соперник поставит мат: ' + ruSan(mm[0].san) + '.' : 'Стоп! Соперник возьмёт ' + PNacc[ds[0].p] + ' на ' + ds[0].sq + (ds[0].back ? ' — ты отдашь больше, чем получишь.' : ' — ' + (['r', 'p'].includes(ds[0].p) ? 'она' : 'он') + ' без защиты.');
+        if (mm.length) marks[mm[0].to] = 'wrong'; else marks[ds[0].sq] = 'wrong';
+        draw(); say(text, 'bad'); if (S.auto) speak(text);
+        $('#ctl').innerHTML = `<div class="row" style="margin-bottom:10px"><button class="btn" id="c-undo" type="button">Вернуть ход и подумать</button><button class="btn sec" id="c-keep" type="button">Оставить ход</button></div>`;
+        $('#c-undo').onclick = () => { $('#ctl').innerHTML = ''; g.undo(); last = null; marks = {}; draw(); say('Хорошо! Подумай ещё. Нажми «Что хочет соперник?», если нужно.', ''); scan(); };
+        $('#c-keep').onclick = () => { $('#ctl').innerHTML = ''; warned = key; review.push({ n: moveNo, fen: fenBefore, from: mv.from, to: mv.to, text: 'Этот ход оставил ' + (mm.length ? 'мат в 1 ход' : PNacc[ds[0].p] + ' под ударом') + '.' }); marks = {}; draw(); say(''); status(); if (!over) compute(); };
+        return;
+      }
+      warned = key;
+    }
+    status(); if (!over) compute();
+  }
+  function tap(sq) {
+    if (over || thinking || g.turn() !== P.color || $('#c-undo')) return;
+    const p = g.get(sq);
+    if (sel) {
+      const ms = g.moves({ square: sel, verbose: true }).filter(m => m.to === sq);
+      if (ms.length) {
+        if (ms.some(m => m.promotion)) {
+          const from = sel, white = P.color === 'w';
+          $('#ctl').innerHTML = `<p><b>Во что превратить пешку?</b></p><div class="promo">${['q', 'r', 'b', 'n'].map(c => `<button type="button" data-c="${c}" style="color:${white ? '#fff' : '#1d1d1d'};-webkit-text-stroke:1.2px #1d1d1d">${GL[c]}${VS}</button>`).join('')}</div>`;
+          $('#ctl').onclick = e => { const b = e.target.closest('[data-c]'); if (!b) return; $('#ctl').innerHTML = ''; $('#ctl').onclick = null; makeMove({ from, to: sq, promotion: b.dataset.c }); };
+          return;
+        }
+        makeMove({ from: sel, to: sq }); return;
+      }
+      if (p && p.color === P.color) { sel = sq; draw(); return; }
+      sel = null; draw(); say(g.in_check() ? 'Королю шах! Сначала спаси короля.' : 'Так ходить нельзя.', 'bad'); return;
+    }
+    if (p && p.color === P.color) { sel = sq; marks = {}; draw(); }
+  }
+  setup();
+}
+
+// ============ дебюты ============
+function opCard(o) {
+  const r = repOf(o.id), n = Math.min(3, r.clean);
+  return `<button type="button" class="mod ${n >= 3 ? 'done' : ''}" data-o="${o.id}">
+    <span class="ic">${GL[o.side === 'w' ? 'p' : 'n']}${VS}</span>
+    <span style="flex:1"><span class="mute" style="font-size:13px">${o.side === 'w' ? 'Белыми' : 'Чёрными'}${n >= 3 ? ' · выучено' : ''}</span><b>${esc(o.title)}</b>
+    <span class="bar"><i style="width:${Math.round(n / 3 * 100)}%"></i></span></span></button>`;
+}
+function openingView(o) {
+  const r = repOf(o.id);
+  app.innerHTML = `<div class="lesson"><div><div class="board" id="bd"></div></div>
+    <div class="intro"><p class="mute" style="margin:0">Дебют · ${o.side === 'w' ? 'играешь белыми' : 'играешь чёрными'}</p>
+      <h1>${esc(o.title)}</h1><p>${esc(o.idea)}</p>
+      <p class="mute">Сыграно по памяти без ошибок: <b>${Math.min(3, r.clean)} из 3</b>${r.clean >= 3 ? ' — дебют выучен!' : ''}</p>
+      <div class="row" style="margin-top:12px">${sayBtn('say-o', 'Слушать')}<button class="btn" id="watch" type="button">Смотреть ходы</button><button class="btn blue" id="prac" type="button">Играть по памяти</button></div>
+      <div class="row" style="margin-top:10px"><button class="btn sec" id="hm" type="button">На главную</button></div></div></div>`;
+  const g = new Chess(); o.moves.forEach(([sn]) => g.move(sn));
+  drawBoard($('#bd'), { pos: parseFen(g.fen()), orient: o.side });
+  $('#say-o') && ($('#say-o').onclick = () => speak(o.title + '. ' + o.idea));
+  if (S.auto) speak(o.title + '. ' + o.idea);
+  $('#watch').onclick = () => openingWatch(o);
+  $('#prac').onclick = () => openingPractice(o);
+  $('#hm').onclick = () => go('home');
+}
+function opLine(o, k, mv) { return `${Math.floor(k / 2) + 1}${k % 2 ? '…' : '.'} ${ruSan(mv.san)} — ${o.moves[k][1]}`; }
+function openingWatch(o) {
+  stopSpeak();
+  let k = 0; const g = new Chess(); const hist = [];
+  app.innerHTML = `<div class="lesson"><div><div class="board" id="bd"></div></div>
+    <div class="panel"><p class="mute" style="margin:0">Смотрим дебют</p><h1>${esc(o.title)}</h1>
+      <div class="q" id="cm" style="min-height:90px">Нажимай «Дальше», чтобы увидеть ходы.</div>
+      <div class="row">${sayBtn('say-m', 'Слушать')}<button class="btn sec" id="prev" type="button">Назад</button><button class="btn" id="next" type="button">Дальше</button></div>
+      <div class="row" style="margin-top:10px"><button class="btn blue" id="prac" type="button">Играть по памяти</button><button class="btn sec" id="back" type="button">К дебюту</button></div></div></div>`;
+  let text = '';
+  function draw(lastMv) { const c = {}; if (lastMv) { c[lastMv.from] = 'last'; c[lastMv.to] = 'last'; } drawBoard($('#bd'), { pos: parseFen(g.fen()), orient: o.side, cls: c }); }
+  function step() {
+    if (k >= o.moves.length) { text = 'Дебют закончился. ' + o.plan; $('#cm').textContent = text; if (S.auto) speak(text); return; }
+    const mv = g.move(o.moves[k][0]); hist.push(mv); text = opLine(o, k, mv); $('#cm').textContent = text; k++; draw(mv); if (S.auto) speak(o.moves[k - 1][1]);
+  }
+  $('#next').onclick = step;
+  $('#prev').onclick = () => { if (!k) return; g.undo(); hist.pop(); k--; const lm = hist[hist.length - 1]; text = k ? opLine(o, k - 1, lm) : 'Начальная позиция.'; $('#cm').textContent = text; draw(lm); };
+  $('#say-m') && ($('#say-m').onclick = () => speak(text.replace(/^[^—]*— /, '')));
+  $('#prac').onclick = () => openingPractice(o);
+  $('#back').onclick = () => go('opening', o.id);
+  draw();
+}
+function openingPractice(o) {
+  stopSpeak();
+  const g = new Chess(); let k = 0, mistakes = 0, tries = 0, sel = null, last = null, busy = false, hintCls = {};
+  app.innerHTML = `<div class="lesson"><div><div class="board" id="bd"></div></div>
+    <div class="panel"><p class="mute" style="margin:0">Играем дебют по памяти</p><h1>${esc(o.title)}</h1>
+      <div class="steps">${o.moves.map(() => '<i></i>').join('')}</div>
+      <div class="q" id="cm" style="min-height:80px"></div>
+      <div class="fb" id="fb" role="status"></div><div id="ctl"></div>
+      <div class="row"><button class="btn sec" id="peek" type="button">Подсказка</button><button class="btn sec" id="back" type="button">Выйти</button></div></div></div>`;
+  const fb = (m, c) => { const e = $('#fb'); e.textContent = m; e.className = 'fb ' + (c || ''); };
+  const steps = () => app.querySelectorAll('.steps i').forEach((e, j) => e.className = j < k ? 'ok' : j === k ? 'on' : '');
+  const bookMove = () => { const mv = g.move(o.moves[k][0]); g.undo(); return mv; };
+  function draw() {
+    const c = Object.assign({}, hintCls);
+    if (last) { c[last[0]] = (c[last[0]] || '') + ' last'; c[last[1]] = (c[last[1]] || '') + ' last'; }
+    if (sel) { c[sel] = 'sel'; g.moves({ square: sel, verbose: true }).forEach(m => c[m.to] = (c[m.to] || '') + (m.captured ? ' cap' : ' dot')); }
+    drawBoard($('#bd'), { pos: parseFen(g.fen()), orient: o.side, cls: c, tap });
+  }
+  function next() {
+    steps();
+    if (k >= o.moves.length) return done();
+    if (g.turn() !== o.side) {
+      busy = true;
+      setTimeout(() => { const mv = g.move(o.moves[k][0]); last = [mv.from, mv.to]; $('#cm').textContent = opLine(o, k, mv); if (S.auto) speak(o.moves[k][1]); k++; busy = false; draw(); next(); }, 700);
+    } else { tries = 0; hintCls = {}; fb('Твой ход. Вспомни, как здесь ходят!', ''); }
+  }
+  function attempt(m) {
+    const want = bookMove(); const mv = g.move(m); if (!mv) return;
+    last = [mv.from, mv.to]; sel = null;
+    if (mv.from === want.from && mv.to === want.to) {
+      hintCls = {}; $('#cm').textContent = opLine(o, k, mv); fb(pick(PRAISE), 'good'); if (S.auto) speak(o.moves[k][1]); k++; draw(); next(); return;
+    }
+    mistakes++; tries++; draw(); busy = true;
+    setTimeout(() => { g.undo(); last = null; busy = false; hintCls = {}; hintCls[want.from] = 'hint'; if (tries >= 2) hintCls[want.to] = 'hint'; draw();
+      fb(tries >= 2 ? 'Смотри подсказку: сходи с синей клетки на синюю.' : 'В этом дебюте здесь ходят по-другому. Синяя клетка — какой фигурой ходить.', 'bad'); }, 800);
+  }
+  function tap(sq) {
+    if (busy || k >= o.moves.length || g.turn() !== o.side) return;
+    const p = g.get(sq);
+    if (sel) {
+      const ms = g.moves({ square: sel, verbose: true }).filter(m => m.to === sq);
+      if (ms.length) { attempt({ from: sel, to: sq, promotion: 'q' }); return; }
+      if (p && p.color === g.turn()) { sel = sq; draw(); return; }
+      sel = null; draw(); return;
+    }
+    if (p && p.color === g.turn()) { sel = sq; draw(); }
+  }
+  function done() {
+    const r = Object.assign({ clean: 0, runs: 0 }, S.rep[o.id]); r.runs++; if (!mistakes) r.clean++; r.last = today(); S.rep[o.id] = r; markDay(); save();
+    const msg = mistakes ? 'Дебют сыгран! Ошибок: ' + mistakes + '. Повтори ещё раз — и получится без ошибок.' : (r.clean >= 3 ? 'Без ошибок! Дебют выучен!' : 'Без ошибок! Ещё ' + (3 - r.clean) + ' — и дебют выучен.');
+    $('#ctl').innerHTML = `<div class="card" style="margin:6px 0 12px"><p class="big" style="margin:0 0 8px"><b>${esc(msg)}</b></p><p style="margin:0">${esc(o.plan)}</p></div>
+      <div class="row"><button class="btn" id="again" type="button">Ещё раз</button><button class="btn sec" id="hm" type="button">На главную</button></div>`;
+    fb('', ''); if (S.auto) speak(msg + ' ' + o.plan);
+    $('#again').onclick = () => openingPractice(o); $('#hm').onclick = () => go('home');
+    $('#peek').hidden = true; $('#back').hidden = true;
+  }
+  $('#peek').onclick = () => { if (busy || k >= o.moves.length || g.turn() !== o.side) return; const want = bookMove(); hintCls = {}; hintCls[want.from] = 'hint'; hintCls[want.to] = 'hint'; mistakes++; draw(); fb('Подсказка: с синей клетки на синюю.', ''); };
+  $('#back').onclick = () => go('opening', o.id);
+  draw(); next();
+}
+
+// ============ для родителей ============
+function parentView() {
+  const d = daysTo(S.tour);
+  const allL = C.reduce((s, m) => s + m.lessons.length, 0);
+  const left = C.filter(m => !S.known[m.id]).reduce((s, m) => s + m.lessons.filter(l => !(S.les[l.id] && S.les[l.id].done)).length, 0);
+  const practiced = Object.keys(S.days).length;
+  const perDay = d && d > 0 ? Math.max(1, Math.ceil(left / Math.max(1, d - 7))) : null;
+  app.innerHTML = `
+    <h1>Для родителей</h1>
+    <div class="lesson">
+      <div class="card">
+        <h2 style="margin-top:0">План до турнира</h2>
+        ${d !== null && d >= 0 ? `<p class="big">До турнира <b>${d} ${plural(d, 'день', 'дня', 'дней')}</b>. Осталось уроков: <b>${left}</b> из ${allL}.</p>` : `<p class="big">Укажите дату турнира ниже — наставник рассчитает план. Осталось уроков: <b>${left}</b> из ${allL}.</p>`}
+        <ul class="plan">
+          <li>Каждый день 20 минут: ${perDay ? '<b>' + perDay + ' ' + plural(perDay, 'урок', 'урока', 'уроков') + '</b>' : 'один урок'} (основы или мастерство), один «Дебют дня» по памяти, затем «Задачи дня».</li>
+          <li>В партиях держите включённым «Тренер рядом»: он останавливает при зевке и после партии показывает разбор. Разберите его вместе с ребёнком.</li>
+          <li>Учите дебюты по одному: сначала «Итальянская партия» за белых и «Чёрными против 1.e4», потом остальные.</li>
+          <li>2–3 раза в неделю — партия с компьютером. Начните с уровня «Малыш», когда ребёнок выигрывает уверенно — «Ученик».</li>
+          <li>За неделю до турнира — только повторение: задачи дня, мат в один ход, правила турнира, партии без подсказок ходов.</li>
+          <li>Лучше каждый день понемногу, чем один раз долго. Хвалите за старание, а не только за победы.</li>
+        </ul>
+        <h2>Прогресс</h2>
+        <div class="scroll"><table><thead><tr><th>Ступень</th><th>Уроки</th><th>Звёзды</th></tr></thead><tbody>
+          ${C.map(m => { const dn = m.lessons.filter(l => S.les[l.id] && S.les[l.id].done).length; const st = m.lessons.reduce((s, l) => s + ((S.les[l.id] && S.les[l.id].stars) || 0), 0); const mx = m.lessons.reduce((s, l) => s + l.tasks.length, 0);
+            return `<tr><td>${esc(m.title)}</td><td>${S.known[m.id] ? 'знает по проверке' : dn + ' из ' + m.lessons.length}</td><td>${st} из ${mx}</td></tr>`; }).join('')}
+        </tbody></table></div>
+        <h2>Дебюты</h2>
+        <div class="scroll"><table><thead><tr><th>Дебют</th><th>Без ошибок</th><th>Всего раз</th></tr></thead><tbody>
+          ${OP.map(o => { const r = repOf(o.id); return `<tr><td>${esc(o.title)}</td><td>${Math.min(3, r.clean)} из 3${r.clean >= 3 ? ' · выучен' : ''}</td><td>${r.runs}</td></tr>`; }).join('')}
+        </tbody></table></div>
+        <p style="margin-top:14px">Дней занятий: <b>${practiced}</b> · Задач дня решено: <b>${S.puz}</b> · Партии: победы ${S.games.w}, ничьи ${S.games.d}, поражения ${S.games.l}</p>
+      </div>
+      <div class="card">
+        <h2 style="margin-top:0">Настройки</h2>
+        <div class="field"><label for="p-name">Имя ребёнка</label><input id="p-name" maxlength="30" autocomplete="off" value="${esc(S.name)}"></div>
+        <div class="field"><label for="p-tour">Дата турнира</label><input id="p-tour" type="date" value="${esc(S.tour)}"></div>
+        <div class="field"><label for="p-auto">Озвучка уроков и заданий</label><select id="p-auto"><option value="1" ${S.auto ? 'selected' : ''}>Читать вслух автоматически</option><option value="0" ${S.auto ? '' : 'selected'}>Только по кнопке «Слушать»</option></select></div>
+        <div class="field"><label for="p-open">Доступ к ступеням</label><select id="p-open"><option value="0" ${S.openAll ? '' : 'selected'}>По порядку (рекомендуется)</option><option value="1" ${S.openAll ? 'selected' : ''}>Открыть все ступени</option></select></div>
+        <div class="row" style="margin-top:10px"><button class="btn sec" id="p-test" type="button">Пройти проверку уровня заново</button></div>
+        <div class="row" style="margin-top:10px"><button class="btn sec" id="p-reset" type="button">Сбросить весь прогресс</button></div>
+        <div class="row" style="margin-top:10px"><button class="btn sec" id="p-out" type="button">Выйти из аккаунта</button></div>
+        <div id="p-conf"></div>
+        <p class="note" style="margin-top:14px">Прогресс хранится в аккаунте ${esc(user ? user.email : '')}. С любого телефона: откройте сайт и войдите с этой почтой и паролем — прогресс объединится.</p>
+      </div>
+    </div>
+    <div class="row" style="margin-top:20px"><button class="btn" id="hm" type="button">На главную</button></div>`;
+  $('#p-name').onchange = e => { S.name = e.target.value.trim(); save(); };
+  $('#p-tour').onchange = e => { S.tour = e.target.value; save(); parentView(); };
+  $('#p-auto').onchange = e => { S.auto = e.target.value === '1'; save(); };
+  $('#p-open').onchange = e => { S.openAll = e.target.value === '1'; save(); };
+  $('#p-test').onclick = () => go('test');
+  $('#p-out').onclick = async () => { await pushDb(); try { await sb.auth.signOut(); } catch (e) {} user = null; V.login(); };
+  $('#p-reset').onclick = () => {
+    $('#p-conf').innerHTML = `<div class="card" style="margin-top:10px;box-shadow:inset 0 0 0 2px var(--bad)"><p><b>Точно сбросить?</b> Звёзды и пройденные уроки удалятся.</p><div class="row"><button class="btn" id="p-yes" type="button" style="background:var(--bad);color:#fff">Да, сбросить</button><button class="btn sec" id="p-no" type="button">Отмена</button></div></div>`;
+    $('#p-yes').onclick = () => { const keep = { name: S.name, tour: S.tour, resetAt: Date.now() }; S = Object.assign(fresh(), keep); save(); go('welcome'); };
+    $('#p-no').onclick = () => { $('#p-conf').innerHTML = ''; };
+  };
+  $('#hm').onclick = () => go('home');
+}
+
+// ============ вход ============
+const AUTH_ERR = m => {
+  m = String(m || '');
+  if (/Invalid login credentials/i.test(m)) return 'Неверная почта или пароль.';
+  if (/already registered|already been registered/i.test(m)) return 'Эта почта уже зарегистрирована. Нажмите «Войти».';
+  if (/Email not confirmed/i.test(m)) return 'Почта ещё не подтверждена. Откройте письмо и нажмите ссылку в нём.';
+  if (/Password should be at least|weak/i.test(m)) return 'Пароль слишком простой: нужно не меньше 8 символов.';
+  if (/rate limit|too many/i.test(m)) return 'Слишком много попыток. Подождите минуту.';
+  if (/invalid.*email|Unable to validate email/i.test(m)) return 'Проверьте адрес почты.';
+  if (/fetch|network/i.test(m)) return 'Нет связи с сервером. Проверьте интернет.';
+  return 'Не получилось: ' + m;
+};
+function loginView(mode = 'in') {
+  view = 'login'; stopSpeak();
+  $('#chip-stars').hidden = true; $('#chip-days').hidden = true;
+  const up = mode === 'up';
+  app.innerHTML = `
+    <section class="hero">
+      <div>
+        <h1>${up ? 'Регистрация ученика' : 'Вход для ученика'}</h1>
+        <p class="big">${up ? 'Регистрирует родитель. Почта и пароль — это вход для ребёнка с любого телефона.' : 'Войди с почтой и паролем — и продолжай с того места, где остановился. На любом телефоне.'}</p>
+        <form class="card" id="f-auth" style="margin:18px 0" novalidate>
+          ${up ? '<div class="field"><label for="a-name">Имя ребёнка</label><input id="a-name" autocomplete="off" maxlength="30"></div>' : ''}
+          <div class="field"><label for="a-mail">Почта</label><input id="a-mail" type="email" autocomplete="email" inputmode="email" autocapitalize="off" spellcheck="false"></div>
+          <div class="field"><label for="a-pass">Пароль${up ? ' (не меньше 8 символов)' : ''}</label><input id="a-pass" type="password" autocomplete="${up ? 'new-password' : 'current-password'}"></div>
+          ${up ? '<label class="row" style="gap:10px;align-items:flex-start;margin:4px 0 12px"><input id="a-ok" type="checkbox" style="width:24px;height:24px;flex:none;margin-top:2px"><span>Я родитель или законный представитель ребёнка и согласен(на), что сайт хранит имя ребёнка, почту и прогресс обучения.</span></label>' : ''}
+          <div class="fb bad" id="a-err" role="alert" style="margin-top:0"></div>
+          <div class="row"><button class="btn" id="a-go" type="submit">${up ? 'Зарегистрироваться' : 'Войти'}</button>
+          <button class="btn sec" id="a-sw" type="button">${up ? 'У меня уже есть аккаунт' : 'Создать аккаунт'}</button></div>
+        </form>
+      </div>
+      <div class="board art" id="bd-hero" aria-hidden="true"></div>
+    </section>`;
+  drawBoard($('#bd-hero'), { pos: parseFen(HERO_FEN), orient: 'w' });
+  $('#a-sw').onclick = () => loginView(up ? 'in' : 'up');
+  const err = t => { $('#a-err').textContent = t || ''; };
+  $('#f-auth').oninput = () => err('');
+  $('#f-auth').onsubmit = async e => {
+    e.preventDefault(); err('');
+    const email = $('#a-mail').value.trim(), password = $('#a-pass').value;
+    if (!/^\S+@\S+\.\S+$/.test(email)) return err('Проверьте адрес почты.');
+    if (up && password.length < 8) return err('Пароль слишком простой: нужно не меньше 8 символов.');
+    if (!password) return err('Введите пароль.');
+    if (up && !$('#a-ok').checked) return err('Отметьте согласие родителя.');
+    const btn = $('#a-go'); btn.disabled = true; btn.textContent = 'Подождите…';
+    try {
+      if (up) {
+        const name = $('#a-name').value.trim();
+        const { data, error } = await sb.auth.signUp({ email, password, options: { data: { child_name: name }, emailRedirectTo: location.origin + location.pathname } });
+        if (error) throw error;
+        if (!data.session) { app.innerHTML = `<div class="card done-box"><h1>Почти готово</h1><p class="big">Мы отправили письмо на ${esc(email)}. Откройте его и нажмите ссылку, потом войдите здесь.</p><button class="btn" id="a-back" type="button">Ко входу</button></div>`; $('#a-back').onclick = () => loginView('in'); return; }
+        await enter(data.session.user, name);
+      } else {
+        const { data, error } = await sb.auth.signInWithPassword({ email, password });
+        if (error) throw error;
+        await enter(data.session.user);
+      }
+    } catch (x) { err(AUTH_ERR(x && x.message)); btn.disabled = false; btn.textContent = up ? 'Зарегистрироваться' : 'Войти'; }
+  };
+}
+V.login = loginView;
+async function enter(u, name) {
+  user = u; KEY = 'chessMentorProgress:' + u.id; loadLocal();
+  const nm = name || (u.user_metadata && u.user_metadata.child_name) || '';
+  if (nm && !S.name) S.name = nm;
+  chips(); go('home');
+  await pullDb();
+}
+async function boot() {
+  if (!sb) {
+    app.innerHTML = '<div class="card"><h1>Сайт ещё не подключён к серверу</h1><p>В файле config.js нужно указать адрес и ключ проекта Supabase. Инструкция — в файле README.md.</p></div>';
+    return;
+  }
+  try {
+    const { data } = await sb.auth.getSession();
+    if (data && data.session) await enter(data.session.user); else loginView('in');
+  } catch (e) { loginView('in'); }
+  sb.auth.onAuthStateChange((ev, s) => {
+    if (ev === 'SIGNED_OUT') { user = null; loginView('in'); }
+    else if (ev === 'SIGNED_IN' && s && !user) enter(s.user);
+  });
+}
+boot();
+}
