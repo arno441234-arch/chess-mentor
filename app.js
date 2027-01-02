@@ -185,6 +185,8 @@ const GAP = [1, 2, 4, 7];
 const TASKS = {};
 C.forEach(m => m.lessons.forEach(l => l.tasks.forEach((t, k) => { TASKS[l.id + '#' + k] = { t, l, m }; })));
 (window.MATE_POOL || []).forEach((f, k) => { TASKS['pool#' + k] = { t: { t: 'move', q: 'Поставь мат в один ход.', fen: f, goal: 'mate' }, l: null, m: C.find(x => x.id === 'mate') }; });
+// дополнительные задачи к урокам: fork#x0, fork#x1…
+Object.entries(window.EXTRA || {}).forEach(([sk, ts]) => { const l = C.flatMap(m => m.lessons).find(x => x.id === sk); if (l) ts.forEach((t, k) => { TASKS[sk + '#x' + k] = { t, l, m: C.find(m => m.lessons.includes(l)) }; }); });
 const skillOf = id => id.startsWith('pool#') ? 'mate3' : id.split('#')[0];
 const lessonById = id => { for (const m of C) for (const l of m.lessons) if (l.id === id) return { m, l, mi: C.indexOf(m), li: m.lessons.indexOf(l) }; return null; };
 // Зеркальный вариант задания (доска отражена слева направо): та же идея, другая картинка.
@@ -240,7 +242,7 @@ function reviewSet(R, exclude) {
   const doneMods = C.filter(m => m.lessons.some(l => learned(l)) || S.known[m.id]);
   const recent = new Set(doneMods.filter(m => trackOf(m) === 1).slice(-3).concat(doneMods.filter(m => trackOf(m) === 2).slice(-2)).map(m => m.id));
   const old = C.filter(m => recent.has(m.id)).flatMap(m => m.lessons.filter(l => learned(l) || S.known[m.id])).sort((a, b) => String((S.les[a.id] || {}).at || '').localeCompare(String((S.les[b.id] || {}).at || '')));
-  for (const l of old.slice(0, 8)) { if (out.length >= R) break; const k = Math.floor(Math.random() * l.tasks.length), id = l.id + '#' + k; add(mirrorTask(l.tasks[k]) ? id + '~m' : id); }
+  for (const l of old.slice(0, 8)) { if (out.length >= R) break; const id = pick(Object.keys(TASKS).filter(x => skillOf(x) === l.id && !x.startsWith('pool#'))); add(mirrorTask(TASKS[id].t) && (!id.includes('#x') || Math.random() < 0.5) ? id + '~m' : id); }
   return out;
 }
 function lessonQueue(track) {
@@ -405,6 +407,72 @@ function nullMove(g) {
   if (g.in_check()) return null;
   const f = g.fen().split(' '); f[1] = f[1] === 'w' ? 'b' : 'w'; f[3] = '-';
   const n = new Chess(); return n.load(f.join(' ')) ? n : null;
+}
+// Вилки и двойные удары. g: ход соперника. Ищем его ход, после которого под ударом сразу две цели
+// (король или фигура, которую выгодно взять), и проверяем перебором, что спасти обе нельзя.
+// Полный перебор ответов здесь слишком долгий для телефона, поэтому считаем только такие ходы.
+const FORK_MIN = 150;
+function flipTurn(g) {
+  const f = g.fen().split(' '); f[1] = f[1] === 'w' ? 'b' : 'w'; f[3] = '-';
+  const n = new Chess(); return n.load(f.join(' ')) ? n : null;
+}
+// Цели стороны, которая только что сходила: король под шахом и фигуры, которые она теперь выигрывает.
+function attackTargets(g) {
+  const n = flipTurn(g), out = {}; if (!n) return [];
+  for (const m of n.moves({ verbose: true })) {
+    if (!m.captured) continue;
+    const gain = m.captured === 'k' ? 1e4 : captureGain(n, m);
+    if (gain >= FORK_MIN && (!out[m.to] || out[m.to].gain < gain)) out[m.to] = { sq: m.to, p: m.captured, gain, by: m.from };
+  }
+  return Object.values(out).sort((a, b) => b.gain - a.gain);
+}
+// Быстрый отсев без правил: бьют ли фигуры стороны col хотя бы две чужие фигуры (пешки не в счёт) вне клеток skip.
+function hitsTwo(g, col, skip) {
+  const b = g.board(), hit = new Set();
+  const D = { n: [[1, 2], [2, 1], [-1, 2], [-2, 1], [1, -2], [2, -1], [-1, -2], [-2, -1]], b: [[1, 1], [1, -1], [-1, 1], [-1, -1]], r: [[1, 0], [-1, 0], [0, 1], [0, -1]] };
+  D.q = D.k = D.b.concat(D.r); D.p = col === 'w' ? [[-1, 1], [-1, -1]] : [[1, 1], [1, -1]];
+  for (let r = 0; r < 8; r++) for (let f = 0; f < 8; f++) {
+    const p = b[r][f]; if (!p || p.color !== col) continue;
+    for (const [dr, df] of D[p.type]) for (let y = r + dr, x = f + df; y >= 0 && y < 8 && x >= 0 && x < 8; y += dr, x += df) {
+      const q = b[y][x];
+      if (q) { if (q.color !== col && q.type !== 'p' && !skip[FILES[x] + (8 - y)]) hit.add(y * 8 + x); break; }
+      if ('nkp'.includes(p.type)) break;
+    }
+  }
+  return hit.size >= 2;
+}
+function forkReply(g) {
+  const me = g.turn(), base = mQS(g, -Infinity, Infinity, 0), old = {}, cand = [], t0 = Date.now();
+  for (const m of g.moves({ verbose: true })) if (m.captured && captureGain(g, m) >= FORK_MIN) old[m.to] = 1;
+  for (const r of g.moves({ verbose: true })) {
+    g.move(r);
+    let ts = !hitsTwo(g, me, old) || g.game_over() ? [] : attackTargets(g).filter(t => !old[t.sq]);
+    const one = ts.filter(t => t.by === r.to), fork = one.length >= 2; if (fork) ts = one;
+    if (ts.length >= 2) cand.push({ r, ts, fork });
+    g.undo();
+  }
+  cand.sort((a, b) => b.ts[1].gain - a.ts[1].gain);
+  let best = null;
+  for (const c of cand) {
+    if (Date.now() - t0 > 600) break; // на слабом телефоне не заставляем ждать
+    const lim = best ? best.v : base + FORK_MIN - 1;
+    g.move(c.r); const v = -mSearch(g, 1, -Infinity, -lim, 1); g.undo();
+    if (v > lim) best = Object.assign(c, { v });
+  }
+  return best;
+}
+// Есть ли у ходящего ход, после которого у него останется не меньше want материала?
+// Если быстро не разобрались — считаем, что есть: вилка-то настоящая, предупредить полезно.
+function canKeep(g, want) {
+  const t0 = Date.now();
+  for (const m of capFirst(g.moves({ verbose: true }))) {
+    g.move(m); const v = -mSearch(g, 2, -want, 1 - want, 1); g.undo();
+    if (v >= want || Date.now() - t0 > 500) return true;
+  }
+  return false;
+}
+function forkText(f) {
+  return (f.fork ? 'вилку' : 'двойной удар') + ': ' + ruSan(f.r.san) + '. Под ударом сразу ' + f.ts.slice(0, 2).map(t => PN[t.p] + (t.p === 'k' ? '' : ' на ' + t.sq)).join(' и ') + '.';
 }
 function chips() {
   $('#chip-stars').hidden = false; $('#stars-n').textContent = totalStars();
@@ -880,7 +948,8 @@ const V = {
   },
   puzzles() {
     const pool = [];
-    C.forEach(m => m.lessons.forEach(l => { if (S.known[m.id] || learned(l)) l.tasks.forEach((t, k) => { if (t.t !== 'quiz' || t.fen) pool.push(l.id + '#' + k); }); }));
+    C.forEach(m => m.lessons.forEach(l => { if (S.known[m.id] || learned(l)) l.tasks.forEach((t, k) => { if (t.t !== 'quiz' || t.fen) pool.push(l.id + '#' + k); });
+      if (S.known[m.id] || learned(l)) pool.push(...shuffle(Object.keys(TASKS).filter(id => id.startsWith(l.id + '#x'))).slice(0, 2)); }));
     const mates = modDoneId('mate') || S.known.mate ? shuffle(Object.keys(TASKS).filter(id => id.startsWith('pool#'))).slice(0, 3) : [];
     let ids = shuffle(pool).slice(0, 6 - mates.length).concat(mates);
     if (ids.length < 6) ids = ids.concat(shuffle(C[1].lessons.flatMap(l => l.tasks.map((t, k) => l.id + '#' + k))).slice(0, 6 - ids.length));
@@ -972,7 +1041,7 @@ function playView(opts) {
       <p class="note" style="margin:6px 0 0">«Пешечный бой»: только пешки и короли. Кто первым проведёт пешку до последней горизонтали — победил.</p>
       <p style="margin-top:14px"><b>Твой цвет</b></p><div class="lvl" id="col"><button type="button" data-v="w" class="on">Белые</button><button type="button" data-v="b">Чёрные</button></div>
       <p style="margin-top:14px"><b>Сила компьютера</b></p><div class="lvl" id="lv"><button type="button" data-v="1" class="on">Малыш</button><button type="button" data-v="2">Ученик</button><button type="button" data-v="3">Мастер</button></div>
-      <p style="margin-top:14px"><b>Тренер рядом</b> <span class="note">— предупредит, если ты зеваешь фигуру, и разберёт партию</span></p><div class="lvl" id="co"><button type="button" data-v="1" class="on">Да</button><button type="button" data-v="0">Нет</button></div>
+      <p style="margin-top:14px"><b>Тренер рядом</b> <span class="note">— предупредит, если ты зеваешь фигуру или вилку, и разберёт партию</span></p><div class="lvl" id="co"><button type="button" data-v="1" class="on">Да</button><button type="button" data-v="0">Нет</button></div>
       <p style="margin-top:14px"><b>Показывать, куда можно ходить</b></p><div class="lvl" id="dt"><button type="button" data-v="1" class="on">Да</button><button type="button" data-v="0">Нет, как на турнире</button></div>
       <div class="row" style="margin-top:20px"><button class="btn" id="start" type="button">Начать партию</button><button class="btn sec" id="hm" type="button">На главную</button></div></div>`;
     const grp = (id, fn) => $('#' + id).onclick = e => { const b = e.target.closest('button'); if (!b) return; $('#' + id).querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b)); fn(b.dataset.v); };
@@ -1019,17 +1088,19 @@ function playView(opts) {
     }
     if (best) chance = { kind: 'take', m: best.m, gain: best.gain, fen: g.fen() };
   }
+  function markFork(f) { f.ts.forEach(t => marks[t.sq] = 'wrong'); marks[f.r.from] = marks[f.r.to] = 'hint'; }
   function showThreats() {
     if (over || thinking || g.turn() !== P.color) return;
     if (g.in_check()) { say('Тебе шах! Сначала спаси короля.', 'bad'); return; }
     const n = nullMove(g); if (!n) return;
     marks = {}; hint = null;
-    const mm = mateMoves(n), ds = dangers(n);
+    const mm = mateMoves(n), ds = dangers(n), fk = mm.length || ds.length || P.mode === 'pawns' ? null : forkReply(n);
     let msg;
     if (mm.length) { marks[mm[0].to] = 'wrong'; msg = 'Соперник угрожает мат ходом ' + ruSan(mm[0].san) + '! Защищайся.'; }
     else if (ds.length) { ds.forEach(d => marks[d.sq] = 'wrong'); msg = 'Соперник может взять: ' + ds.map(d => PNacc[d.p] + ' на ' + d.sq).join(', ') + '. Спаси!'; }
+    else if (fk) { markFork(fk); msg = 'Соперник хочет сделать ' + forkText(fk) + ' Защищайся.'; }
     else msg = 'Прямых угроз нет. Подумай: какую фигуру улучшить? Что атаковать?';
-    draw(); say(msg, mm.length || ds.length ? 'bad' : 'good'); if (S.auto) speak(msg);
+    draw(); say(msg, mm.length || ds.length || fk ? 'bad' : 'good'); if (S.auto) speak(msg);
   }
   function endGame(msg, res) {
     over = true;
@@ -1089,15 +1160,21 @@ function playView(opts) {
       // зевок после хода
       const gained = (mv.captured ? VAL[mv.captured] : 0) + (mv.promotion ? VAL[mv.promotion] - 100 : 0);
       const mm = mateMoves(g), ds = dangers(g).filter(d => d.loss - gained >= 200);
-      const key = mm.length ? 'mate' : ds.length ? ds[0].sq + ds[0].p : null;
+      // вилка после ответа соперника: предупреждаем, только если этот ход хуже, чем можно было сходить
+      let fk = mm.length || ds.length || P.mode === 'pawns' ? null : forkReply(g);
+      if (fk) {
+        const had = matOf(new Chess(fenBefore));
+        g.undo(); if (had + fk.v < FORK_MIN || !canKeep(g, FORK_MIN - fk.v)) fk = null; g.move(m);
+      }
+      const key = mm.length ? 'mate' : ds.length ? ds[0].sq + ds[0].p : fk ? 'fork' + fk.r.from + fk.r.to : null;
       if (key && key !== warned) {
-        const text = mm.length ? 'Стоп! После этого хода соперник поставит мат: ' + ruSan(mm[0].san) + '.' : 'Стоп! Соперник возьмёт ' + PNacc[ds[0].p] + ' на ' + ds[0].sq + (ds[0].back ? ' — ты отдашь больше, чем получишь.' : ' — ' + (['r', 'p'].includes(ds[0].p) ? 'она' : 'он') + ' без защиты.');
-        if (mm.length) marks[mm[0].to] = 'wrong'; else marks[ds[0].sq] = 'wrong';
+        const text = fk ? 'Стоп! Соперник сделает ' + forkText(fk) + ' Спасти обе цели не получится.' : mm.length ? 'Стоп! После этого хода соперник поставит мат: ' + ruSan(mm[0].san) + '.' : 'Стоп! Соперник возьмёт ' + PNacc[ds[0].p] + ' на ' + ds[0].sq + (ds[0].back ? ' — ты отдашь больше, чем получишь.' : ' — ' + (['r', 'p'].includes(ds[0].p) ? 'она' : 'он') + ' без защиты.');
+        if (fk) markFork(fk); else if (mm.length) marks[mm[0].to] = 'wrong'; else marks[ds[0].sq] = 'wrong';
         draw(); say(text, 'bad'); if (S.auto) speak(text);
         track('coach_warn', { text, fen: fenBefore, mv: mv.from + mv.to, n: moveNo });
         $('#ctl').innerHTML = `<div class="row" style="margin-bottom:10px"><button class="btn" id="c-undo" type="button">Вернуть ход и подумать</button><button class="btn sec" id="c-keep" type="button">Оставить ход</button></div>`;
         $('#c-undo').onclick = () => { track('coach_undo', { n: moveNo }); $('#ctl').innerHTML = ''; g.undo(); last = null; marks = {}; draw(); say('Хорошо! Подумай ещё. Нажми «Что хочет соперник?», если нужно.', ''); scan(); };
-        $('#c-keep').onclick = () => { track('coach_keep', { n: moveNo }); $('#ctl').innerHTML = ''; warned = key; review.push({ n: moveNo, fen: fenBefore, from: mv.from, to: mv.to, text: 'Этот ход оставил ' + (mm.length ? 'мат в 1 ход' : PNacc[ds[0].p] + ' под ударом') + '.' }); marks = {}; draw(); say(''); status(); if (!over) compute(); };
+        $('#c-keep').onclick = () => { track('coach_keep', { n: moveNo }); $('#ctl').innerHTML = ''; warned = key; review.push({ n: moveNo, fen: fenBefore, from: mv.from, to: mv.to, text: fk ? 'Этот ход позволил сделать ' + forkText(fk) : 'Этот ход оставил ' + (mm.length ? 'мат в 1 ход' : PNacc[ds[0].p] + ' под ударом') + '.' }); marks = {}; draw(); say(''); status(); if (!over) compute(); };
         return;
       }
       warned = key;

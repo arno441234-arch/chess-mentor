@@ -33,4 +33,12 @@ async function wire(ctx){
  await pa.click('#threat'); await pa.waitForTimeout(300); console.log('«Что хочет соперник?»:',(await pa.textContent('#fb')).trim());
  // зевок: ферзь под пешку
  const fen=await pa.evaluate(()=>document.querySelector('#mn').textContent); console.log('ходов:',fen);
+ // вилка после ответа соперника: партия начинается с заданной позиции (подменяем Chess только в тесте)
+ const from=f=>pa.evaluate(f=>{const C=window.__C||(window.__C=Chess);window.Chess=function(x){return new C(x||f);};go('home');go('play');},f);
+ await from('r1bqkb1r/ppp1pppp/5n2/3p4/1n1P4/2N1P3/PPP2PPP/R1BQKBNR w KQkq - 0 1'); await pa.click('#start'); await pa.waitForTimeout(300);
+ const q=async(a,b2)=>{await pa.click(`[data-sq=${a}]`);await pa.click(`[data-sq=${b2}]`);await pa.waitForTimeout(900);};
+ await q('d1','f3'); const fk=(await pa.textContent('#fb')).trim(); console.log((/вилку: Кxc2\+/.test(fk)&&await pa.$('#c-undo')?'✓':'✗ FAIL')+' вилка:',fk);
+ await pa.click('#c-undo'); await pa.waitForTimeout(200); await q('a2','a3'); console.log((await pa.$('#c-undo')?'✗ FAIL':'✓')+' хороший ход a3: предупреждения нет');
+ await from('r1bqkb1r/ppp1pppp/5n2/3p4/1n1P4/2N1PQ2/PPP2PPP/R1B1KBNR w KQkq - 0 1'); await pa.click('#start'); await pa.waitForTimeout(300);
+ await pa.click('#threat'); await pa.waitForTimeout(300); const th=(await pa.textContent('#fb')).trim(); console.log((/хочет сделать вилку/.test(th)?'✓':'✗ FAIL')+' «Что хочет соперник?»:',th);
  console.log('page errors:',errs); await b.close();})();

@@ -21,10 +21,12 @@ const C=window.COURSE.concat(window.COURSE2);const items=[];
 C.forEach(m=>m.lessons.forEach(l=>l.tasks.forEach((t,i)=>items.push({id:l.id+'#'+(i+1),les:l.title,mod:m.title,t}))));
 window.PLACEMENT.forEach((t,i)=>items.push({id:'проверка#'+(i+1),les:'Проверка уровня',mod:'-',t}));
 window.MATE_POOL.forEach((f,i)=>items.push({id:'задачи-дня-мат#'+(i+1),les:'Задачи дня',mod:'-',t:{t:'move',q:'Мат в 1',fen:f,goal:'mate'}}));
+Object.entries(window.EXTRA||{}).forEach(([k,ts])=>ts.forEach((t,i)=>items.push({id:k+'#x'+i,les:'Доп. задачи: '+k,mod:'-',t})));
 module.exports={Chess,V,uci,scores,stat,fenOk,items,nm,mat};
 if(require.main===module){
- const D=+process.argv[2]||4;const out=[];let n=0;
- for(const it of items){const t=it.t;if(!t.fen)continue;n++;
+ // node audit.js ГЛУБИНА [фильтр по id, например '#x' — только дополнительные задачи]
+ const D=+process.argv[2]||4,ONLY=process.argv[3]&&new RegExp(process.argv[3]);const out=[];let n=0;
+ for(const it of items){const t=it.t;if(!t.fen||(ONLY&&!ONLY.test(it.id)))continue;n++;
   const fp=fenOk(t.fen);const L=[];if(t.t!=='move'&&fp.length&&!(fp.length===1&&/королей/.test(fp[0])))L.push('FEN: '+fp.join('; '));
   if(t.t==='move'){if(fp.length)L.push('FEN: '+fp.join('; '));
    const g=new Chess(t.fen);
