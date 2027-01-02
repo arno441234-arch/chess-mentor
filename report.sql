@@ -16,4 +16,10 @@ select 'Ошибка сайта', data->>'msg', count(*), string_agg(distinct co
 union all
 select 'Партия', data->>'res', count(*), 'уровень ' || string_agg(distinct data->>'lvl', ',')
   from e where type = 'game_end' group by 1, 2
+union all
+select 'Наставник заметил', (data->>'k') || ' · ' || coalesce(data->>'x', ''), count(*), ''
+  from e where type = 'observe' group by 1, 2
+union all
+select 'Опрос ребёнка', (data->>'h') || ' / ' || (data->>'a'), count(*), string_agg(distinct data->>'x', ', ')
+  from e where type = 'survey' group by 1, 2
 order by 1, 3 desc;

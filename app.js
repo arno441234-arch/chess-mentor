@@ -38,7 +38,7 @@ const praise = () => pick(['d', 'e'].includes(AG().id) ? PRAISES.big : PRAISES.k
 const CHEER = ['Почти!', 'Хорошая попытка!', 'Ты близко!', 'Ничего страшного!'];
 // паузы: время занятия без перерыва (в памяти страницы)
 let restAt = Date.now(), lastAct = 0, badRow = 0;
-function active() { const n = Date.now(); if (n - lastAct > 3e5) restAt = n; lastAct = n; } // отошёл больше чем на 5 минут — это и был отдых
+function active() { const n = Date.now(); if (n - lastAct > 3e5) { restAt = n; ses = []; quick = 0; } lastAct = n; } // отошёл больше чем на 5 минут — это и был отдых
 const MOVES = ['Встань и потянись вверх, как ладья по вертикали — 5 раз.', 'Попрыгай, как конь: два шага вперёд и один в сторону — 6 раз.', 'Пройди по комнате, как слон, — наискосок туда и обратно.', 'Посмотри в окно на самый далёкий дом и досчитай до 20.', 'Сделай 8 приседаний и попей воды.'];
 function restCard(why, next) {
   track('rest', { why, min: Math.round((Date.now() - restAt) / 6e4) }); badRow = 0; stopSpeak();
@@ -47,7 +47,7 @@ function restCard(why, next) {
   if (S.auto) speak(t + '. ' + mv);
   $('#rest-go').onclick = () => { restAt = Date.now(); next(); }; $('#hm').onclick = () => { restAt = Date.now(); go('home'); };
 }
-const needRest = () => { const a = AG(); return !a.rest ? '' : a.tired && badRow >= a.tired ? 'hard' : Date.now() - restAt > a.rest * 6e4 ? 'time' : ''; };
+const needRest = () => { const a = AG(); return !a.rest ? '' : a.tired && badRow >= a.tired ? 'hard' : Date.now() - restAt > a.rest * tune().rest * 6e4 ? 'time' : ''; };
 const pick = a => a[Math.floor(Math.random() * a.length)];
 const shuffle = a => { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
 const STAR_SVG = '<svg class="star" viewBox="0 0 24 24"><path fill="#ffc21a" stroke="#8a5a00" stroke-width="1.2" d="M12 2.5l2.9 6 6.6.8-4.9 4.6 1.3 6.5L12 17.2 6.1 20.4l1.3-6.5L2.5 9.3l6.6-.8z"/></svg>';
@@ -58,7 +58,7 @@ function addDays(n) { const d = new Date(); d.setDate(d.getDate() + n); return i
 function daysTo(iso) { if (!iso) return null; const [y, m, d] = iso.split('-').map(Number); const t = new Date(y, m - 1, d); const n = new Date(); n.setHours(0, 0, 0, 0); return Math.round((t - n) / 864e5); }
 
 // ============ хранение прогресса: аккаунт на сайте (Supabase) ============
-const BLANK = { v: 1, ts: 0, name: '', tour: '', placed: false, known: {}, les: {}, puz: 0, games: { w: 0, d: 0, l: 0 }, days: {}, auto: true, openAll: false, rep: {}, lvl: '', mins: 15, plan: null, sk: {}, weak: {}, pz: { r: 0, n: 0, best: 0, h: {}, th: {}, seen: [] }, own: {}, storm: 0, snd: true, tq: 0, glvl: 1, gst: 0, age: null, rc: [] };
+const BLANK = { v: 1, ts: 0, name: '', tour: '', placed: false, known: {}, les: {}, puz: 0, games: { w: 0, d: 0, l: 0 }, days: {}, auto: true, openAll: false, rep: {}, lvl: '', mins: 15, plan: null, sk: {}, weak: {}, pz: { r: 0, n: 0, best: 0, h: {}, th: {}, seen: [] }, own: {}, storm: 0, snd: true, tq: 0, glvl: 1, gst: 0, age: null, rc: [], fb: [], obs: [] };
 const fresh = () => JSON.parse(JSON.stringify(BLANK));
 let S = fresh(), writing = false, again = false, view = 'home', user = null;
 const CFG = window.CHESS_CONFIG || {};
@@ -151,8 +151,10 @@ function mergeProgress(a, b) {
   r.sk = {};
   for (const id of new Set(Object.keys(a.sk || {}).concat(Object.keys(b.sk || {})))) {
     const x = (a.sk || {})[id] || {}, y = (b.sk || {})[id] || {};
-    r.sk[id] = { ok: Math.max(x.ok || 0, y.ok || 0), bad: Math.max(x.bad || 0, y.bad || 0), at: [x.at || '', y.at || ''].sort()[1] };
+    r.sk[id] = { ok: Math.max(x.ok || 0, y.ok || 0), bad: Math.max(x.bad || 0, y.bad || 0), at: [x.at || '', y.at || ''].sort()[1], run: ((x.at || '') >= (y.at || '') ? x.run : y.run) || 0 };
   }
+  const uni = k => { const m = new Map(); (a[k] || []).concat(b[k] || []).forEach(x => m.set(x.at + (x.k || ''), x)); return [...m.values()].sort((x, y) => x.at - y.at); };
+  r.fb = uni('fb').slice(-40); r.obs = uni('obs').slice(-60);
   // ошибки на повторение: берём более свежую запись
   r.weak = {};
   for (const id of new Set(Object.keys(a.weak || {}).concat(Object.keys(b.weak || {})))) {
@@ -235,7 +237,7 @@ C.forEach(m => m.lessons.forEach(l => l.tasks.forEach((t, k) => { TASKS[l.id + '
 (window.MATE_POOL || []).forEach((f, k) => { TASKS['pool#' + k] = { t: { t: 'move', q: 'Поставь мат в один ход.', fen: f, goal: 'mate' }, l: null, m: C.find(x => x.id === 'mate') }; });
 // дополнительные задачи к урокам: fork#x0, fork#x1…
 Object.entries(window.EXTRA || {}).forEach(([sk, ts]) => { const l = C.flatMap(m => m.lessons).find(x => x.id === sk); if (l) ts.forEach((t, k) => { TASKS[sk + '#x' + k] = { t, l, m: C.find(m => m.lessons.includes(l)) }; }); });
-const skillOf = id => id.startsWith('pool#') ? 'mate3' : id.split('#')[0];
+const skillOf = id => id.startsWith('pool#') ? 'mate3' : id.startsWith('gen#') ? id.split('#')[1] : id.split('#')[0];
 const lessonById = id => { for (const m of C) for (const l of m.lessons) if (l.id === id) return { m, l, mi: C.indexOf(m), li: m.lessons.indexOf(l) }; return null; };
 // Зеркальный вариант задания (доска отражена слева направо): та же идея, другая картинка.
 // Только там, где текст не называет клеток и сторон, и нет рокировки или взятия на проходе.
@@ -252,9 +254,103 @@ function mirrorTask(t) {
   if (t.stars) n.stars = t.stars.map(MIR);
   return n;
 }
+// ============ новые задания по ошибкам ============
+// Слабая тема → новое задание, которого ученик ещё не видел. Простые темы программа придумывает сама (genTask),
+// тактику берёт из puzzles.js по теме. Номер gen#тема#число всегда даёт одно и то же задание — его можно повторить и на другом устройстве.
+const GEN_SK = ['board1', 'board2', 'board3', 'tour3', 'rook', 'bishop', 'queen', 'king', 'knight', 'pawn', 'cap1', 'cap2', 'cap3', 'think2', 'check1', 'check2'];
+const THEME_OF = { mate1: 'm1', mate2: 'm1', mate3: 'm1', eg2: 'm1', fork: 'fk', double: 'fk', pin: 'pn', think1: 'dm', think2: 'hg', think3: 'hg', cap2: 'hg', cap3: 'hg', promo: 'pr', str3: 'pr', m2a: 'm2', m2b: 'm2', eg3: 'eg', eg4: 'eg' };
+function posFen(pos, turn) {
+  const rows = []; for (let r = 8; r > 0; r--) { let s = '', e = 0; for (const f of FILES) { const p = pos[f + r]; if (!p) e++; else { if (e) s += e; e = 0; s += p; } } rows.push(s + (e || '')); }
+  return rows.join('/') + ' ' + turn + ' - - 0 1';
+}
+// взятия: только номера, где движок подтвердил, что взятие — лучший ход с большим запасом (список проверяет tests/audit/gen.js)
+const CAP_SEEDS = 'b p w 1h 2g 31 38 4e a1 af bs bz c6 cd ck cy dc dj ei ep ew fa fh h1 ie jd k5 kc kx l4 lb lp lw ma mo n2 nn o1 of ps pz qk r5 rj rq rx s4 sb th to un vf we wl ws xd xy yx zi 10o 112 12m 13s 14d 14y 16w 173 17o 182 191 19m 1a7 1al 1c5 1d4 1dw 1fg 1hs 1ik 1j5 1kb 1lv 1o0 1oe 1oz 1py 1qc 1ri 1s3 1sa g n 2l 3k 5i 6a 79 7u 81 88 8m 97 a6 ar bc d3 e2 eg f1 fm h6 hd hr ij kv lg nz or oy pj q4 qb ro su t1 t8 tm tt u7 ul v6 xp yh zu 108 11z 12d 12k 12y 13c 13q 153 162 16u 178 17f 18e 1aq 1ax 1bb 1ch 1co 1d9 1dg 1e1 1e8 1gd 1gy 1ip 1jo 1k9 1kg 1lt 1me 1ms 1mz 1n6 1nd 1nr 1pp 1pw 1q3 1qa 1qh 1qv 1r2 1tz 1x3 1xv 1z8 6 r 1j 2i 2w 33 3a 42 4n 51 5m 7k 94 9w a3 aa av c8 e6 fx g4 hh hv jf m5 mq nb oa oh qt r7 re rz sy ui va wu y0 yz zr 11p 12a 12h 12o 13u 14m 157 166 16y 18b 18i 18p 19a 1ag 1b1 1b8 1bm 1bt 1cl 1ex 1h2 1hg 1hu 1im 1it 1je 1l5 1lj 1lq 1lx 1mw 1n3 1o2 1on 1pt 1qe 1r6 1uh 1v2 1v9 1wf 1wt 1xl 1yk 1yy 1zc 1zj 1zx 20p 20w 8 t 10 1s 2y 35 3x 4i 4w 53 5v 71 7m 7t 8l 96 9d aq b4 bw c3 co cv dg dn ef fe fz hx k2 kn nk oj p4 s1 tz xv yn z1 12j 13i 13w 159 15n 17l 17s 18k 18r 195 19j 19q 1c2 1d8 1fk 1fr 1g5 1gc 1gq 1h4 1hw 1j9 1jg 1ju 1k8 1kf 1km 1ls 1mk 1nq 1op 1ow 1q9 1qn 1rm 1ss 1sz 1t6 1vb 1vw 1w3 1wa 1wv 1xg 1y1 1z0 20d 20k 21x 22i 22w 7 z 2c 2x 3w 5u 6f 7z 86 9c 9j 9q ab aw b3 ba cn df gj ia jn l0 le mr my nc nq nx ob q9 r1 se tr u5 uq vi w3 wh wo x9 xu ym 10d 11c 133 13h 14g 16s 176 185 19b 1ao 1b2 1bu 1cf 1de 1ds 1e6 1ek 1f5 1fq 1ha 1i2 1i9 1j8 1jf 1jm 1jt 1lk 1m5 1mc 1nw 1oa 1qt 1r0 1s6 1sk 1tj 1tq 1v3 1w2 1xf 1z6 20j 20x 21b 21w 22h 22v 24m a h 21 3e 3l 3s 4k 4r 4y 7h 7v 8n 98 a7 b6 br c5 e3 eh eo ev gm h0 kp kw l3 m2 mg o7 oz pd qc qj s3 sa sv wk zh 12s 13d 14q 15b 15p 16h 17n 17u 188 1ci 1cp 1e9 1eg 1ff 1ge 1gl 1gz 1ic 1ij 1iq 1ka 1ln 1mm 1n7 1pj 1pq 1q4 1qb 1qi 1sg 1su 1u7 1uz 1vr 1vy 1wc 1wq 1xb 1xi 1z2 1zg 20m 210 21s 22d 22y 23q 24p 26g 26u 27f 5 x 14 1b 23 2a 2h 2v 3g 4m 6r 8w a9 bf bm bt cs cz dk e5 ex fb fw gh hn im mi no nv on q7 ql rr sx u3 uh uo vg w1 x0 xz yr 10w 138 13m 14s 165 19u 1am 1be 1bz 1dj 1fv 1g2 1gg 1gn 1ht 1i7 1j6 1jr 1lb 1nn 1o8 1of 1qr 1rx 1un 1vf 1w0 1w7 1xd 1xr 1zb 20a 20h 20o 20v 212 22m 230 24d 255 25j 26i';
+function genTask(sk, seed) {
+  const cap = ['cap1', 'cap2', 'cap3', 'think2'].includes(sk), cs = cap && CAP_SEEDS ? CAP_SEEDS.split(' ') : null, sd = cs ? parseInt(cs[seed % cs.length], 36) : seed;
+  let a = (sd * 2654435761 + (cap ? 7 : sk.length * 97 + sk.charCodeAt(0) * 7919)) >>> 0;
+  const rnd = () => { a = (a + 0x6D2B79F5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+  const int = n => Math.floor(rnd() * n), one = x => x[int(x.length)], sqr = () => FILES[int(8)] + (1 + int(8)), id = 'gen#' + sk + '#' + seed, EMPTY = '8/8/8/8/8/8/8/8 w - - 0 1';
+  const free = (pos, p) => { for (let k = 0; k < 99; k++) { const q = sqr(); if (!pos[q] && !(p.toLowerCase() === 'p' && (q[1] === '1' || q[1] === '8'))) return q; } return null; };
+  const put = (pos, p) => { const q = free(pos, p); if (q) pos[q] = p; return q; };
+  const whom = (p, w) => (['r', 'p', 'q'].includes(p) && p !== 'q' ? (w ? 'белую ' : 'чёрную ') : (w ? 'белого ' : 'чёрного ')) + PNacc[p];
+  if (sk === 'board1') { const q = sqr(); return { t: 'find', _id: id, q: 'Нажми на клетку ' + q + '.', fen: EMPTY, ans: [q] }; }
+  if (sk === 'tour3') { const q = FILES[int(8)] + (2 + int(6)), p = one(['n', 'b', 'r', 'q']); return { t: 'find', _id: id, q: 'Ход записан так: ' + ruSan(p.toUpperCase() + q) + '. На какую клетку пришла фигура?', fen: EMPTY, ans: [q] }; }
+  if (sk === 'board2') { const pos = {}, set = ['k', 'q', 'r', 'b', 'n', 'p'], p = one(set), w = rnd() < 0.5; for (const x of set) { put(pos, x); put(pos, x.toUpperCase()); } const me = w ? p.toUpperCase() : p; return { t: 'find', _id: id, q: 'Нажми на ' + whom(p, w) + '.', fen: posFen(pos, 'w'), ans: [Object.keys(pos).find(q => pos[q] === me)] }; }
+  if (sk === 'board3') { const w = rnd() < 0.5, r = w ? '1' : '8', p = one(['k', 'q', 'r', 'b', 'n']), fs = { k: 'e', q: 'd', r: 'ah', b: 'cf', n: 'bg' }[p], nm = { k: ['белый король', 'чёрный король'], q: ['белый ферзь', 'чёрный ферзь'], r: ['белые ладьи', 'чёрные ладьи'], b: ['белые слоны', 'чёрные слоны'], n: ['белые кони', 'чёрные кони'] }[p][w ? 0 : 1];
+    return { t: 'find', _id: id, q: 'Доска пустая. Где в начале партии ' + (fs.length > 1 ? 'стоят ' + nm + '? Нажми на обе клетки.' : 'стоит ' + nm + '? Нажми на клетку.'), fen: EMPTY, ans: fs.split('').map(f => f + r) }; }
+  const L = { rook: 'R', bishop: 'B', queen: 'Q', king: 'K', knight: 'N', pawn: 'P' }[sk];
+  if (L) for (let k = 0; k < 200; k++) {
+    const pos = {}, from = L === 'P' ? FILES[int(8)] + (2 + int(5)) : sqr(); pos[from] = L; let foe = false;
+    if (L === 'P') { const f = FILES.indexOf(from[0]), r = +from[1] + 1; [-1, 0, 1].forEach(d => { if (f + d >= 0 && f + d < 8 && rnd() < (d ? 0.5 : 0.25)) pos[FILES[f + d] + r] = one(['n', 'b', 'r']); }); }
+    else for (let i = int(4); i >= 0; i--) put(pos, L === 'K' || rnd() < 0.5 ? 'P' : one(['n', 'b', 'p']));
+    const T = geomTargets(pos, from); foe = T.some(q => pos[q]); if (!T.length || T.length > 20) continue;
+    return { t: 'squares', _id: id, q: 'Отметь все клетки, куда может пойти ' + PN[L.toLowerCase()] + '.' + (foe ? ' Чужую фигуру можно взять.' : ''), fen: posFen(pos, 'w'), from };
+  }
+  for (let k = 0; k < 600; k++) {
+    const pos = {}, wk = put(pos, 'K'), bk = put(pos, 'k'); if (Math.max(Math.abs(wk.charCodeAt(0) - bk.charCodeAt(0)), Math.abs(wk[1] - bk[1])) < 2) continue;
+    const esc2 = sk === 'check2', chk = sk === 'check1';
+    for (let i = esc2 ? 1 : 1 + int(2); i > 0; i--) put(pos, one(['Q', 'R', 'B', 'N'])); for (let i = esc2 ? 1 : 2 + int(2); i > 0; i--) put(pos, chk ? 'p' : esc2 ? one(['r', 'b', 'n', 'q']) : one(['q', 'r', 'b', 'n', 'p']));
+    const fen = posFen(pos, 'w'); if (new Chess(posFen(pos, 'b')).in_check()) continue; const g = new Chess(fen); if (g.in_check() !== esc2) continue;
+    const ms = g.moves({ verbose: true }); if (ms.length < 2) continue;
+    const test = (m, f) => { g.move(m); const r = f(); g.undo(); return r; };
+    if (chk) { const c = ms.filter(m => m.san.includes('+') || m.san.includes('#')); if (!c.length || c.length > 6 || !c.every(m => test(m, () => !g.moves({ verbose: true }).some(x => x.to === m.to)))) continue; return { t: 'move', _id: id, q: 'Объяви шах чёрному королю!', fen, goal: 'check', hint: 'Найди ход, после которого твоя фигура нападает на короля.' }; }
+    if (esc2) { if (!ms.every(m => test(m, () => !g.in_stalemate() && !dangers(g).length && !mateMoves(g).length))) continue; return { t: 'move', _id: id, q: 'Тебе шах! Спаси короля.', fen, goal: 'any', hint: 'Уйди королём, закройся или возьми того, кто объявил шах.' }; }
+    const caps = ms.filter(m => m.captured).map(m => ({ m, v: captureGain(g, m) })).filter(x => x.v > 0); if (caps.length !== 1) continue;
+    const { m, v } = caps[0]; if (v < 300 || v !== VAL[m.captured] || !test(m, () => !dangers(g).length && !mateMoves(g).length && !g.in_stalemate())) continue;
+    return { t: 'move', _id: id, q: 'Одна фигура соперника стоит без защиты. Возьми её!', fen, goal: 'list', ans: [m.from + m.to], hint: 'Проверь каждую чужую фигуру: можно её взять? А побьют ли в ответ?' };
+  }
+  return null;
+}
+// id нового задания на слабую тему; th#… — задача из puzzles.js, её выберем, когда шаг начнётся (файл загружается отдельно)
+function newFor(sk) {
+  if (THEME_OF[sk] && knowsMate()) return 'th#' + THEME_OF[sk] + '@' + sk;
+  if (GEN_SK.includes(sk)) return 'gen#' + sk + '#' + (1 + Math.floor(Math.random() * 1e6));
+  const ids = Object.keys(TASKS).filter(id => skillOf(id) === sk && !S.weak[id]); if (!ids.length) return null; const id = pick(ids); return mirrorTask(TASKS[id].t) ? id + '~m' : id;
+}
+function resolveNew(ids) {
+  if (!ids.some(x => x.startsWith('th#') || x.startsWith('lp#'))) return Promise.resolve(ids);
+  return loadPuz().catch(() => null).then(ok => { const used = []; return ids.map(x => {
+    if (!x.startsWith('th#')) return x; const [th, sk] = x.slice(3).split('@');
+    if (ok) { const p = pickPuz(1, th, used)[0]; if (p) { used.push(p.id); return 'lp#' + p.id + '@' + sk; } }
+    return GEN_SK.includes(sk) ? 'gen#' + sk + '#' + (1 + Math.floor(Math.random() * 1e6)) : pick(Object.keys(TASKS).filter(i => skillOf(i) === sk)); }); });
+}
+// ============ самонаблюдение: что заметил наставник и что из этого следует ============
+// S.obs — замеченное (застрял, угадывает, вышел, устал), S.fb — ответы ребёнка на два вопроса. Из них tune() каждый раз считает поправки.
+let ses = [], quick = 0;
+function observe(k, x) { S.obs = (S.obs || []).filter(o => !(o.d === today() && o.k === k && o.x === x)).concat({ at: Date.now(), d: today(), k, x: x || '' }).slice(-60); save(); track('observe', { k, x }); }
+function topicOf(t, title) { const x = lessonById(t.sk || skillOf(t._id || '')); return x ? x.l.title : title; }
+function seeTask(title, ok, tries, ms) {
+  if (!ok || tries >= 3 || ms > 180000 && tries) observe('stuck', title);
+  if (quick >= 3) { observe('guess', title); } quick = 0;
+  ses.push(ok && !tries ? 1 : 0);
+  if (ses.length >= 8) { const h = ses.length >> 1, r = a => a.reduce((x, y) => x + y, 0) / a.length; if (r(ses.slice(0, h)) - r(ses.slice(h)) >= 0.5) { observe('tired', ''); ses = []; } }
+}
+const cleanRate = () => { const r = S.rc || []; return r.length >= 8 ? r.reduce((x, y) => x + y, 0) / r.length : 0.7; };
+function tune() {
+  const f = (S.fb || []).slice(-5), o = (S.obs || []).filter(x => daysTo(x.d) >= -7), days = k => new Set(o.filter(x => x.k === k).map(x => x.d)).size, c = cleanRate();
+  const feel = f.reduce((s, x) => s + (x.h === 'easy' ? 1 : x.h === 'hard' ? -1 : 0), 0), tired = f.filter(x => x.a === 'tired').length + days('tired'), guess = days('guess');
+  // ответы ребёнка только подправляют: легче — если «трудно» и правда много ошибок, труднее — если «легко» и решает чисто
+  let aim = feel >= 2 && c >= 0.75 ? 50 : feel <= -2 ? (c < 0.85 ? -60 : -20) : 0; if (guess >= 2) aim += c >= 0.75 ? 30 : -30;
+  return { aim, len: tired >= 2 ? 0.8 : 1, rest: tired >= 2 ? 0.75 : 1, tired, guess, feel };
+}
+// ---- два вопроса ребёнку: раз в день, после трёх звёзд или в конце занятия ----
+const ASK1 = { q: 'Как тебе задания?', o: [['easy', '😴', 'Слишком легко'], ['ok', '🙂', 'В самый раз'], ['hard', '😓', 'Трудно']] };
+const ASK2 = [{ q: 'Хватает сил?', o: [['strong', '💪', 'Могу ещё'], ['ok', '😌', 'Нормально'], ['tired', '🥱', 'Хочу отдохнуть']] }, { q: 'Всё было понятно?', o: [['clear', '👍', 'Всё понятно'], ['half', '🤔', 'Не всё'], ['unclear', '🤷', 'Непонятно']] }, { q: 'Что нравится больше всего?', o: [['les', '📘', 'Уроки'], ['puz', '🧩', 'Задачи'], ['game', '♟️', 'Партии']] }];
+function survey(stars, les) {
+  const el = $('#app .done-box') || $('#ctl'), f = S.fb || []; if (!el || $('#ask') || f.some(x => x.d === today())) return; if (stars < 3 && planLeft()) return;
+  let Q2 = ASK2[f.length % 3]; if (Q2 === ASK2[1] && !les) Q2 = ASK2[0];
+  const d = document.createElement('div'); d.id = 'ask'; d.className = 'ask'; el.appendChild(d); const r = { d: today(), at: Date.now(), x: les || '' };
+  const show = (Q, cb) => { d.innerHTML = `<b>${Q.q}</b><div class="askrow">${Q.o.map(([v, e, t]) => `<button type="button" data-v="${v}"><span aria-hidden="true">${e}</span>${t}</button>`).join('')}</div>`; if (S.auto) setTimeout(() => { if ($('#ask')) speak(Q.q); }, 1200); d.onclick = e => { const b = e.target.closest('[data-v]'); if (b) cb(b.dataset.v); }; };
+  show(ASK1, v => { r.h = v; show(Q2, a => {
+    r.a = a; S.fb = f.concat(r).slice(-40); d.onclick = null;
+    // «непонятно» → завтра снова покажем два задания этого урока
+    if ((a === 'half' || a === 'unclear') && les) shuffle(Object.keys(TASKS).filter(i => i.startsWith(les + '#') && !i.includes('#x'))).slice(0, 2).forEach(i => { S.weak[i] = { box: 0, due: addDays(1), at: Date.now(), n: ((S.weak[i] || {}).n || 0) + 1 }; });
+    save(); track('survey', r); d.innerHTML = '<b>Спасибо! Учту это в следующем занятии.</b>'; }); });
+}
 function taskOf(id) {
+  if (id.startsWith('gen#')) { const [, sk, n] = id.split('#'); return genTask(sk, +n); }
   if (id.startsWith('own#')) return ownTask(id.slice(4));
-  if (id.startsWith('lp#')) return PUZ_BY[id.slice(3)] ? puzTask(PUZ_BY[id.slice(3)]) : null;
+  if (id.startsWith('lp#')) { const [p, sk] = id.slice(3).split('@'); return PUZ_BY[p] ? Object.assign(puzTask(PUZ_BY[p]), sk ? { sk } : {}) : null; }
   const mir = id.endsWith('~m'), base = mir ? id.slice(0, -2) : id, x = TASKS[base]; if (!x) return null;
   const t = mir ? mirrorTask(x.t) : x.t; if (!t) return null;
   return Object.assign({}, t, { _id: id });
@@ -263,27 +359,34 @@ function taskOf(id) {
 function learnFrom(t, clean) {
   if (!t || !t._id) return;
   if (t._id.startsWith('own#')) return ownLearn(t._id.slice(4), clean);
-  if (t._id.startsWith('lp#')) { ratePuz(t, clean); if (!clean) ownAdd(t._id.slice(3), { fen: t.fen, mv: t.mv, r: t.r, th: t.th }); return; }
+  if (t._id.startsWith('lp#')) { ratePuz(t, clean); if (!clean) ownAdd(t._id.slice(3), { fen: t.fen, mv: t.mv, r: t.r, th: t.th }); if (t.sk) skill(t.sk, clean); return; }
   const base = t._id.replace(/~m$/, ''), sk = skillOf(base);
-  const s = S.sk[sk] || (S.sk[sk] = { ok: 0, bad: 0 }); if (clean) s.ok++; else s.bad++; s.at = today();
+  skill(sk, clean);
   const w = S.weak[base];
   if (!clean) S.weak[base] = { box: 0, due: addDays(1), at: Date.now(), n: (w ? w.n || 0 : 0) + 1 };
   else if (w && w.box < 4 && isoD(new Date(w.at || 0)) !== today()) { const b = w.box + 1; S.weak[base] = { box: b, due: addDays(GAP[b] || 30), at: Date.now(), n: w.n || 1 }; }
 }
+// run — сколько раз подряд решено чисто: четыре подряд — тема подтянута
+function skill(sk, clean) { const s = S.sk[sk] || (S.sk[sk] = { ok: 0, bad: 0 }); if (clean) s.ok++; else s.bad++; s.run = clean ? (s.run || 0) + 1 : 0; s.at = today(); }
 // Насколько слаб навык: доля ошибок, с поправкой на малое число попыток.
 const weakness = k => { const s = S.sk[k]; return s ? (s.bad + 0.5) / (s.ok + s.bad + 1) : 0; };
-function weakSkills() { return Object.keys(S.sk).filter(k => S.sk[k].bad > 0).sort((a, b) => weakness(b) - weakness(a)); }
+function weakSkills() { return Object.keys(S.sk).filter(k => S.sk[k].bad > 0 && !((S.sk[k].run || 0) >= 4)).sort((a, b) => weakness(b) - weakness(a)); }
 const learned = l => !!(S.les[l.id] && S.les[l.id].done);
-function reviewSet(R, exclude) {
+function reviewSet(R, exclude, fresh = 0) {
+  const R0 = R; if (fresh) R = Math.ceil(R / 2); // повторение старых ошибок — сверх новых заданий
   const out = [], used = new Set(), perSkill = {};
   const add = id => { const base = id.replace(/~m$/, ''); if (out.length >= R || used.has(base) || exclude.has(skillOf(base)) && !S.weak[base] || !taskOf(id)) return false; used.add(base); out.push(id); perSkill[skillOf(base)] = (perSkill[skillOf(base)] || 0) + 1; return true; };
-  const variant = (id, box) => (box >= 1 && mirrorTask(TASKS[id].t) ? id + '~m' : id);
+  const variant = (id, box) => id.startsWith('gen#') ? id : (box >= 1 && mirrorTask(TASKS[id].t) ? id + '~m' : id);
   // 0) свои ошибки: промахи из партий и нерешённые задачи — до половины разминки
   ownDue().slice(0, Math.max(1, Math.floor(R / 2))).forEach(id => { if (out.length < R) out.push('own#' + id); });
   // 1) ошибки, которым пора повториться: сначала самые старые
   const td = today();
-  Object.entries(S.weak).filter(([id, w]) => w.box < 4 && w.due <= td && TASKS[id]).sort((x, y) => x[1].due.localeCompare(y[1].due) || x[1].box - y[1].box)
+  Object.entries(S.weak).filter(([id, w]) => w.box < 4 && w.due <= td && (TASKS[id] || id.startsWith('gen#'))).sort((x, y) => x[1].due.localeCompare(y[1].due) || x[1].box - y[1].box)
     .forEach(([id, w]) => add(variant(id, w.box)));
+  // 1½) НОВЫЕ задания на слабые темы: fresh штук, начиная с самой слабой, не больше двух на тему
+  const ws = weakSkills().filter(sk => !exclude.has(sk)); R = out.length + fresh;
+  for (let k = 0; k < fresh && ws.length; k++) { const sk = ws[k % Math.min(ws.length, Math.max(1, Math.ceil(fresh / 2)))], id = newFor(sk); if (id && !out.includes(id)) out.push(id); }
+  if (!fresh) R = R0;
   // 2) похожие задания на слабые навыки: другие задачи того же урока, зеркальные варианты
   for (const sk of weakSkills()) {
     if (out.length >= R) break;
@@ -307,21 +410,23 @@ function lessonQueue(track) {
 const track2Open = () => { const i = C.findIndex(x => trackOf(x) === 2); return i >= 0 && modOpen(i); };
 const modDoneId = id => { const m = C.find(x => x.id === id); return !!m && modDone(m); };
 function buildPlan() {
-  const N = Math.max(5, Math.round((S.mins || 15) * 0.65)), dayNo = Object.keys(S.days).length;
+  const tn = tune(), N = Math.max(5, Math.round((S.mins || 15) * 0.65 * tn.len)), dayNo = Object.keys(S.days).length;
   const steps = [];
   const anyDone = Object.values(S.les).some(x => x.done) || Object.keys(S.known).length > 0;
   const R = anyDone ? Math.max(2, Math.round(N * 0.3)) : 0;
   const A = AG();
-  const Pz = knowsMate() ? Math.max(3, Math.round(N * 0.3)) : 0; // задачи по уровню — когда знает мат
+  // есть слабые темы: 30% занятия — новые задания на них (Fr), старое повторение короче вдвое
+  const wk = weakSkills().length > 0, Fr = wk ? Math.max(2, Math.round(N * 0.3)) : 0, Ro = wk ? Math.ceil(R / 2) : R;
+  const Pz = knowsMate() ? Math.max(2, Math.round(N * 0.3) - (wk ? 1 : 0)) : 0; // задачи по уровню — когда знает мат
   // новое: уроки по порядку, основы и мастерство по очереди
   const q1 = lessonQueue(1), q2 = track2Open() && (A.t2 || !q1.length) ? lessonQueue(2) : [];
   const fresh = []; let n = 0, a = 0, b = 0, t2 = dayNo % 2 === 1;
-  while (n < Math.max(1, N - R - Pz) && fresh.length < A.les && (a < q1.length || b < q2.length)) {
+  while (n < Math.max(1, N - Ro - Fr - Pz) && fresh.length < A.les && (a < q1.length || b < q2.length)) {
     const use2 = b < q2.length && (t2 || a >= q1.length); const id = use2 ? q2[b++] : q1[a++];
     fresh.push(id); n += lessonById(id).l.tasks.length; t2 = !use2;
   }
-  const rev = reviewSet(fresh.length ? R : N, new Set(fresh));
-  if (rev.length) steps.push({ k: 'rev', ids: rev, mist: rev.some(id => id.startsWith('own#') || S.weak[id.replace(/~m$/, '')]) });
+  const rev = reviewSet(fresh.length ? R : N, new Set(fresh), wk ? Math.max(2, Math.round(((fresh.length ? Ro : Math.ceil(N / 2)) + n + Pz) * 3 / 7)) : 0); // 3/7 от остального = 30% всего
+  if (rev.length) steps.push({ k: 'rev', ids: rev, mist: rev.some(id => /^(own|gen|th)#/.test(id) || S.weak[id.replace(/~m$/, '')]) });
   fresh.forEach(id => steps.push({ k: 'les', id }));
   if (Pz) steps.push({ k: 'pz', n: Pz });
   // дебют по памяти — когда пройдена ступень «Как начинать партию»
@@ -348,7 +453,7 @@ function ensurePlan() {
   return p;
 }
 function stepInfo(st) {
-  if (st.k === 'rev') return { ic: '\u21BB', title: 'Разминка: вспоминаем', sub: st.mist ? 'Задания, похожие на прошлые ошибки · ' + st.ids.length : 'Повторяем пройденное · ' + st.ids.length };
+  if (st.k === 'rev') return { ic: '\u21BB', title: 'Разминка: вспоминаем', sub: st.mist ? 'Подтянем то, где были ошибки · ' + st.ids.length : 'Повторяем пройденное · ' + st.ids.length };
   if (st.k === 'les') { const x = lessonById(st.id); return { ic: GL[x.m.icon.toLowerCase()] + VS, title: 'Новый урок: ' + x.l.title, sub: x.m.title + ' · ' + x.l.tasks.length + ' ' + plural(x.l.tasks.length, 'задание', 'задания', 'заданий') }; }
   if (st.k === 'op') { const o = OP.find(x => x.id === st.id) || OP[0]; return { ic: GL.p + VS, title: 'Дебют по памяти: ' + o.title, sub: o.side === 'w' ? 'Играешь белыми' : 'Играешь чёрными' }; }
   if (st.k === 'game') return { ic: GL.n + VS, title: 'Партия с тренером', sub: 'Думай перед каждым ходом' };
@@ -378,12 +483,15 @@ function continuePlan() {
   track('plan_go', { s, k: st.k, resume: pos ? pos.i : 0 });
   const mark = () => { RUN = { s, pid: p.pid }; };
   if (st.k === 'rev') {
+    resolveNew(st.ids).then(ids => { st.ids = ids.filter(Boolean); save();
     const tasks = st.ids.map(taskOf).filter(Boolean);
+    if (!tasks.length) { planDone(); return go('home'); }
     go('run'); mark();
     runTasks(tasks, { title: 'Разминка: вспоминаем', mode: 'review', start: pos ? pos.i : 0, res0: pos ? pos.res : [], done: res => {
       const n = res.filter(Boolean).length; planDone(); track('review_done', { n, of: tasks.length });
       doneBox(n, tasks.length, 'Разминка окончена!', 'С первой попытки: <b>' + n + '</b> из ' + tasks.length + '. Ошибки вернутся на повторение через день.', true);
     } });
+    });
   } else if (st.k === 'pz') {
     loadPuz().catch(() => null).then(ok => {
       // без интернета задачи могут не загрузиться — тогда даём повторение уроков
@@ -407,7 +515,7 @@ function continuePlan() {
 function doneBox(n, of, title, text, wasPlan) {
   app.innerHTML = `<div class="done-box card"><div class="st pop">${'★'.repeat(Math.max(1, Math.round(n / Math.max(1, of) * 3)))}</div>
     <h1>${esc(title)}</h1><p class="big">${text}</p><div class="row" style="justify-content:center">${afterStepButtons(wasPlan)}</div></div>`;
-  wireAfter(); if (S.auto) speak(title);
+  wireAfter(); if (S.auto) speak(title); survey(Math.max(1, Math.round(n / Math.max(1, of) * 3)));
 }
 function streak() { const d = new Date(); if (!S.days[isoD(d)]) d.setDate(d.getDate() - 1); let n = 0; while (S.days[isoD(d)]) { n++; d.setDate(d.getDate() - 1); } return n; }
 const novice = () => S.lvl === 'zero' && !modDoneId('capture');
@@ -633,7 +741,7 @@ function runTasks(tasks, cfg) {
         </div>
       </div>`;
     $('#say-q') && ($('#say-q').onclick = () => speak(t.q));
-    $('#quit').onclick = () => { track('quit', base()); go('home'); };
+    $('#quit').onclick = () => { track('quit', base()); if (i && !st.solved && !st.failed && cfg.mode !== 'test') observe('quit', topicOf(t, cfg.title)); go('home'); };
     const fb = (msg, cls) => { const e = $('#fb'); e.textContent = msg; e.className = 'fb ' + (cls || ''); if (msg && cls === 'bad') { e.classList.add('shake'); } };
     const finish = ok => {
       if (st.solved || st.failed) return;
@@ -642,7 +750,7 @@ function runTasks(tasks, cfg) {
       res[i] = ok && st.tries === 0;
       if (cfg.mode === 'test') res[i] = ok;
       track('task', Object.assign(base(), { ok: !!ok, tries: st.tries, id: t._id || '' }));
-      if (cfg.mode !== 'test') { learnFrom(t, !!ok && st.tries === 0); S.rc = (S.rc || []).concat(ok && st.tries === 0 ? 1 : 0).slice(-40); badRow = ok && st.tries === 0 ? 0 : badRow + 1; }
+      if (cfg.mode !== 'test') { learnFrom(t, !!ok && st.tries === 0); seeTask(topicOf(t, cfg.title), !!ok, st.tries, Date.now() - st.t0); S.rc = (S.rc || []).concat(ok && st.tries === 0 ? 1 : 0).slice(-40); badRow = ok && st.tries === 0 ? 0 : badRow + 1; }
       if (i + 1 < tasks.length) planPos(i + 1, res); else if (cfg.mode !== 'test') save();
       const n = $('#next'); n.hidden = false; n.focus();
       const sk = $('#skip'); if (sk) sk.hidden = true;
@@ -650,7 +758,8 @@ function runTasks(tasks, cfg) {
       if (ok && S.auto) speak(praise());
     };
     const wrong = (msg, showAnswer) => {
-      st.tries++;
+      st.tries++; const fast = Date.now() - (st.last || st.t0) < 1500; st.last = Date.now(); if (fast) quick++;
+      if (quick >= 2 && fast && cfg.mode !== 'test') msg = 'Не торопись: сначала посмотри, потом нажимай. ' + (msg || '');
       track('wrong', Object.assign(base(), { n: st.tries, taps: taps.join(' '), msg: msg || '' }));
       if (cfg.mode === 'test') { fb('Не страшно, идём дальше.', 'bad'); finish(false); if (showAnswer) showAnswer(); return; }
       if (st.tries >= AG().show && showAnswer) { fb('Смотри, как правильно.', 'bad'); showAnswer(); return; }
@@ -885,7 +994,7 @@ const V = {
   },
   home() {
     if (!S.placed) return V.welcome();
-    const p = ensurePlan();
+    fixOwn(); const p = ensurePlan();
     const doneN = p.done.filter(Boolean).length, all = p.steps.length, cur = p.done.findIndex(d => !d);
     const stk = streak(), finished = cur < 0;
     app.innerHTML = `
@@ -1064,7 +1173,7 @@ function runLesson(mi, li, start, res0) {
       <div class="row" style="justify-content:center">
         ${wasPlan ? afterStepButtons(true) : (nextL ? '<button class="btn" id="nx" type="button">Следующий урок</button>' : '') + '<button class="btn sec" id="again" type="button">Пройти ещё раз</button><button class="btn sec" id="hm" type="button">На главную</button>'}
       </div></div>`;
-    if (S.auto) speak('Урок пройден! Молодец!');
+    if (S.auto) speak('Урок пройден! Молодец!'); survey(Math.max(1, Math.round(stars / l.tasks.length * 3)), l.id);
     if (wasPlan) return wireAfter();
     if (nextL) $('#nx').onclick = () => go('intro', nextL);
     $('#again').onclick = () => go('intro', { mi, li });
@@ -1091,7 +1200,7 @@ const knowsMate = () => modDoneId('mate');
 // Первый рейтинг — по числу пройденных уроков, дальше он сам быстро подстроится.
 function pzRate() { if (!S.pz.r) S.pz.r = Math.min(750, 420 + 10 * Object.values(S.les).filter(x => x.done).length + 25 * Object.keys(S.known).length); return S.pz.r; }
 function pickPuz(n, theme, skip) {
-  const r = pzRate(), aim = AG().aim, far = deep() * 2, seen = new Set(S.pz.seen.concat(skip || [])), out = [];
+  const r = pzRate(), aim = AG().aim + tune().aim, far = deep() * 2, seen = new Set(S.pz.seen.concat(skip || [])), out = [];
   // каждая третья — на тему, которая пока получается хуже всего
   const weak = Object.keys(S.pz.th).filter(t => S.pz.th[t][1] > 0 && THEMES[t]).sort((a, b) => S.pz.th[b][1] / (S.pz.th[b][0] + S.pz.th[b][1]) - S.pz.th[a][1] / (S.pz.th[a][0] + S.pz.th[a][1]))[0];
   for (let i = 0; i < n; i++) {
@@ -1120,10 +1229,28 @@ function ownAdd(id, d) {
   const w = S.own[id]; S.own[id] = Object.assign({}, d, { box: 0, due: addDays(1), at: Date.now(), n: (w ? w.n || 0 : 0) + 1 });
   const ids = Object.keys(S.own); if (ids.length > 60) ids.sort((a, b) => (S.own[b].box >= 4) - (S.own[a].box >= 4) || S.own[a].at - S.own[b].at).slice(0, ids.length - 60).forEach(x => delete S.own[x]);
 }
+// Годится ли промах из партии в задачи и какие ходы верные. Оцениваем ВСЕ ходы точно (без margin): верны все выигрывающие,
+// а если и сыгранный ход выигрывал — это не ошибка. null — задачи не будет.
+function ownAns(fen, u) {
+  return Eng.all(fen, { ms: 500, margin: 3e4 }).then(r => {
+    const l = r.list, x = l.find(y => y.u === u), W = 700; if (!x || l.length < 2) return null;
+    const top = l[0].cp, m1 = l.filter(y => y.cp === Eng.MATE - 1).map(y => y.u);
+    if (m1.length) return m1.includes(u) ? null : { ans: m1, m1: 1, v: 2 };
+    if (top < -500 || top - x.cp < 200 || x.cp > W - 200 && top >= W) return null;
+    const lim = top >= W ? W : top - 100, ans = l.filter(y => y.cp >= lim).map(y => y.u); return ans.length <= 5 ? { ans, v: 2 } : null;
+  });
+}
+// задачи из партий, записанные до v11, перепроверяем: в них мог не засчитываться второй правильный ход
+let fixing = false;
+function fixOwn() {
+  const ids = Object.keys(S.own || {}).filter(k => S.own[k].ans && S.own[k].v !== 2); if (fixing || !ids.length) return Promise.resolve(0); fixing = true;
+  return ids.reduce((p, k) => p.then(() => { const o = S.own[k], m = new Chess(o.fen).moves({ verbose: true }).find(x => ruSan(x.san) === o.was); return (m ? ownAns(o.fen, m.from + m.to + (m.promotion || '')) : Promise.resolve(null)).then(a => { const c = S.own[k]; if (!c || c.fen !== o.fen || c.v === 2) return; S.own[k] = Object.assign({}, c, a || { bad: 1, box: 4, v: 2 }, { at: Date.now() }); }); }), Promise.resolve())
+    .then(() => { fixing = false; save(); return ids.length; }, e => { fixing = false; track('error', { msg: 'fixOwn: ' + e.message }); return 0; });
+}
 function ownTask(id) {
-  const o = S.own[id]; if (!o) return null;
+  const o = S.own[id]; if (!o || o.bad) return null;
   if (o.mv) return Object.assign(puzTask({ id, fen: o.fen, mv: o.mv, r: o.r, th: o.th || [] }), { _id: 'own#' + id });
-  return { t: 'move', _id: 'own#' + id, own: true, q: 'Это твоя партия. Ты сыграл ' + o.was + '. Найди ход лучше!', fen: o.fen, goal: 'list', ans: o.ans, hint: o.why || 'Посмотри, что соперник может побить, и что можешь побить ты.' };
+  return { t: 'move', _id: 'own#' + id, own: true, q: 'Это твоя партия. Ты сыграл ' + o.was + '. ' + (o.m1 ? 'А здесь был мат в один ход! Найди его.' : 'Найди ход лучше!'), fen: o.fen, goal: 'list', ans: o.ans, hint: o.m1 ? 'Каким ходом можно объявить шах? Убежит ли король?' : o.why || 'Посмотри, что соперник может побить, и что можешь побить ты.' };
 }
 const ownDue = () => { const td = today(); return Object.keys(S.own).filter(k => S.own[k].box < 4 && S.own[k].due <= td).sort((a, b) => S.own[a].due.localeCompare(S.own[b].due)); };
 function ownLearn(id, clean) {
@@ -1420,13 +1547,13 @@ function playView(opts) {
     say(msg, res === 'w' ? 'good' : res === 'l' ? 'bad' : '');
     if (P.mode === 'normal') S.games[res]++;
     // свои промахи — в «Мои ошибки»: самые дорогие, не больше трёх за партию
-    const own = blun.slice().sort((a, b) => b.drop - a.drop).slice(0, 3); own.forEach((b, i) => ownAdd('g' + Date.now().toString(36) + i, { fen: b.fen, was: b.was, ans: b.ans, why: b.why })); blun = [];
+    const own = blun.slice().sort((a, b) => b.drop - a.drop).slice(0, 3); own.forEach((b, i) => ownAdd('g' + Date.now().toString(36) + i, { fen: b.fen, was: b.was, ans: b.ans, why: b.why, v: 2, m1: b.m1 })); blun = [];
     if (P.tour) S.tq = (S.tq || 0) + 1;
     markDay(); save(); keepGame(); if (S.auto) speak(msg); draw();
     track('game_end', { res, moves: g.history().length, lvl: P.lvl, color: P.color, coach: P.coach, review: review.length, mode: P.mode, tour: P.tour ? P.tour.min : 0, good, of: seenN, pgn: g.pgn() });
     const wasPlan = planDone();
     $('#ctl').innerHTML = `<div class="row" style="margin-bottom:10px">${wasPlan ? afterStepButtons(true) : '<button class="btn" id="again" type="button">Сыграть ещё</button><button class="btn sec" id="hm" type="button">На главную</button>'}</div>`; wireAfter(); const ag = $('#again'); if (ag) ag.onclick = setup;
-    const rs = $('#resign'); if (rs) rs.disabled = true;
+    const rs = $('#resign'); if (rs) rs.disabled = true; if (wasPlan && !planLeft()) survey(1);
     if (P.mode === 'normal') showReview(own.length);
   }
   function status() {
@@ -1527,14 +1654,20 @@ function playView(opts) {
   // Оценка хода движком: считает хорошие ходы, собирает промахи для «Моих ошибок», возвращает объяснение грубой ошибки.
   async function judge(A, mv, fenBefore, moveNo, id, warnedNow, noted) {
     if (!A) return null; const after = g.fen(), u = uciOf(mv); await A.p; if (id !== gid || !A.list || !A.list.length) return null;
-    const L = A.list, top = L[0].cp, x = L.find(y => y.u === u); if (!x) return null; const drop = top - x.cp;
+    const L = A.list, top = L[0].cp, x = L.find(y => y.u === u); if (!x) return null; let mine = x.cp, r = null;
+    // ходы сильно хуже лучшего движок оценивает грубо («не лучше, чем…»): если всё ещё похоже на выигрыш — считаем точно
+    if (x.cp > 900 && top - x.cp >= 60) { r = await Eng.best(after, { ms: 200 }); if (id !== gid) return null; mine = Math.min(x.cp, -r.cp); }
+    const drop = mine > 900 && top < Eng.MATE - 1 ? 0 : top - mine;
     if (!A.cnt) { A.cnt = true; seenN++; if (drop < 60 && !warnedNow) { good++; if (AG().warm && P.coach && !P.tour && good % 3 === 1) nice = pick(['Хороший ход!', 'Фигуры защищены, молодец!', 'Вот это внимание!', 'Отличная мысль!']); } } // считаем только первую попытку
-    if (drop < 200 || top < -500 || (x.cp > 900 && top < Eng.MATE - 100)) return null;
-    const r = await Eng.best(after, { ms: 200 }); if (id !== gid) return null;
-    const w = whyBad(new Chess(after), r), ans = L.filter(y => y.cp >= top - 50).map(y => y.u), b = new Chess(fenBefore).move(L[0].u, { sloppy: true });
-    if (!w && top - x.cp < 250) return null;
+    if (drop < 200 || top < -500) return null;
+    if (!r) { r = await Eng.best(after, { ms: 200 }); if (id !== gid) return null; }
+    const w = whyBad(new Chess(after), r), b = new Chess(fenBefore).move(L[0].u, { sloppy: true });
+    if (!w && drop < 250) return null;
     const why = w ? 'После ' + ruSan(mv.san) + ' ' + w.text : '';
-    if (ans.length <= 5 && !blun.some(y => y.fen === fenBefore)) blun.push({ fen: fenBefore, was: ruSan(mv.san), ans, drop, why });
+    ownAns(fenBefore, u).then(a => {
+      if (!a || id !== gid || blun.some(y => y.fen === fenBefore)) return; const o = Object.assign({ fen: fenBefore, was: ruSan(mv.san), drop, why }, a);
+      if (over) { ownAdd('g' + Date.now().toString(36), o); save(); } else blun.push(o); // партия могла закончиться, пока движок считал
+    }, () => {});
     if (!warnedNow && !noted && b) { review.push({ n: moveNo, fen: fenBefore, from: b.from, to: b.to, eng: fenBefore, text: (w ? 'После ' + ruSan(mv.san) + ' ' + w.text + ' ' : '') + 'Лучше было ' + ruSan(b.san) + '.' }); keepGame(); }
     return w;
   }
@@ -1685,6 +1818,21 @@ function ageReport() {
   let tip = ''; if (rc.length >= 15) tip = ok >= 90 ? 'Даётся очень легко. Можно добавить 5–10 минут или открыть уровень соперника выше.' : ok >= 55 ? 'Нагрузка подходит.' : 'Сейчас трудно. Сократите занятие, побудьте рядом и хвалите за старание — наставник уже даёт задачи легче.';
   return `<h2>Подстройка под возраст: ${a.name}</h2><ul class="plan">${L.map(x => '<li>' + x + '</li>').join('')}</ul>${tip ? `<p><b>Совет:</b> ${tip} <span class="mute">С первого раза решено ${ok}% из последних ${rc.length}.</span></p>` : ''}<p class="note">Возраст задаёт форму занятия, а трудность — ответы ребёнка: сильный малыш получит трудные задачи. Это ориентиры, а не диагноз.</p>`;
 }
+// Родителям: наблюдения за две недели и что наставник уже сделал — записывать ничего не нужно
+function watchReport() {
+  const o = (S.obs || []).filter(x => daysTo(x.d) >= -14), f = (S.fb || []).filter(x => daysTo(x.d) >= -14), t = tune(), by = k => o.filter(x => x.k === k), L = [], ttl = sk => { const x = lessonById(sk); return x ? x.l.title : sk; };
+  const top = k => { const c = {}; by(k).forEach(x => c[x.x] = (c[x.x] || 0) + 1); return Object.entries(c).sort((a, b) => b[1] - a[1]).slice(0, 3).map(x => '«' + esc(x[0]) + '»').join(', '); };
+  const ws = weakSkills().slice(0, 3), won = Object.keys(S.sk).filter(k => S.sk[k].bad > 0 && (S.sk[k].run || 0) >= 4);
+  if (by('stuck').length) L.push('<b>Застревал:</b> ' + top('stuck') + '. Такие задания вернутся.');
+  if (ws.length) L.push('<b>Подтягиваем сейчас:</b> ' + ws.map(k => '«' + esc(ttl(k)) + '»').join(', ') + '. В каждой разминке — новые задания на эти темы.');
+  if (won.length) L.push('<b>Уже подтянуто:</b> ' + won.slice(-4).map(k => '«' + esc(ttl(k)) + '»').join(', ') + '.');
+  if (by('guess').length) L.push('<b>Торопился и угадывал:</b> ' + top('guess') + '. ' + (t.guess >= 2 ? 'Меняю трудность задач.' : 'Напоминаю: сначала посмотри.'));
+  if (t.tired >= 2) L.push('<b>Устаёт:</b> занятие короче на 20%, паузы чаще.'); else if (by('tired').length) L.push('<b>К концу занятия ошибок стало больше.</b> Если повторится — сокращу занятие.');
+  if (by('quit').length) L.push('<b>Выходил посреди задания:</b> ' + top('quit') + '.');
+  if (f.length) { const c = (k, v) => f.filter(x => x[k] === v).length, un = f.filter(x => x.a === 'half' || x.a === 'unclear'), lk = ['les', 'puz', 'game'].map(v => [c('a', v), { les: 'уроки', puz: 'задачи', game: 'партии' }[v]]).sort((a, b) => b[0] - a[0])[0];
+    L.push(`<b>Ответы ребёнка</b> (${f.length}): легко — ${c('h', 'easy')}, в самый раз — ${c('h', 'ok')}, трудно — ${c('h', 'hard')}.${t.aim ? ' Задачи стали ' + (t.aim > 0 ? 'труднее.' : 'легче.') : ''}${un.length ? ' Непонятным было: ' + [...new Set(un.map(x => '«' + esc(ttl(x.x)) + '»'))].join(', ') + ' — повторим.' : ''}${lk[0] ? ' Больше нравятся ' + lk[1] + '.' : ''}`); }
+  return '<h2>Что заметил наставник</h2>' + (L.length ? '<ul class="plan">' + L.map(x => '<li>' + x + '</li>').join('') + '</ul>' : '<p class="mute">Пока мало занятий. Наставник сам заметит, где трудно, скучно или нужен отдых, и изменит занятия.</p>');
+}
 // Отчёт о задачах: рейтинг по дням, сильные и слабые темы, очередь ошибок
 function puzReport() {
   const z = S.pz, days = Object.keys(z.h).sort().slice(-30), own = Object.values(S.own);
@@ -1709,7 +1857,8 @@ function parentView() {
       <div class="card">
         <h2 style="margin-top:0">Занятие на сегодня</h2>
         ${(() => { const p = ensurePlan(); return `<ol class="plan">${p.steps.map((st, k) => '<li>' + (p.done[k] ? '✓ ' : '') + esc(stepInfo(st).title) + ' <span class="mute">— ' + esc(stepInfo(st).sub) + '</span></li>').join('')}</ol>`; })()}
-        <p class="mute">Каждый день наставник сам составляет занятие: новые уроки по порядку и разминка — задания, в которых ребёнок ошибался, и похожие на них. Когда ребёнок узнал, что такое мат, добавляются задачи точно по его уровню. Ошибка возвращается через 1, 2, 4 и 7 дней; решил чисто 4 раза — выучено. Игра и задачи открываются после занятия.</p>
+        <p class="mute">Каждый день наставник сам составляет занятие: новые уроки по порядку и разминка. Около 30% занятия — новые задания на темы, где были ошибки, и сами старые ошибки. Когда ребёнок узнал, что такое мат, добавляются задачи точно по его уровню. Ошибка возвращается через 1, 2, 4 и 7 дней; решил чисто 4 раза — выучено. Игра и задачи открываются после занятия.</p>
+        ${watchReport()}
         ${ageReport()}
         <h2>В чём трудности</h2>
         ${(() => { const ws = weakSkills().slice(0, 6); const q = Object.values(S.weak).filter(w => w.box < 4).length;

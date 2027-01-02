@@ -1,5 +1,7 @@
 // Тренер в партии: предупреждение о вилке после ответа соперника (forkReply, canKeep из app.js).
 // Каждая найденная вилка перепроверяется отдельным, более глубоким перебором из audit.js.
+// часы стоят: в app.js поиск ограничен 0,6 с для слабых телефонов, а здесь проверяем логику, не скорость компьютера
+const NOW=Date.now();Date.now=()=>NOW;
 const F=require('./appfn.js'),A=require('./audit.js');
 // Повторяет условие из makeMove() в app.js: mv — ход ребёнка в позиции fen.
 function warn(fen,mv){const g=new F.Chess(fen),had=F.matOf(g);const m=g.move(mv,{sloppy:true});if(!m)throw new Error('нелегальный ход '+mv+' в '+fen);

@@ -1,0 +1,21 @@
+// Генератор новых заданий (genTask в app.js): позиции возможны, ответ один и верный, зевков нет. node gen.js [сколько на тему]
+const ROOT=require('path').resolve(__dirname,'../..');const {Chess}=require(ROOT+'/chess.js'),E=require(ROOT+'/engine.js')(),F=require('./appfn.js');const N=+process.argv[2]||100;let bad=0,all=0,slow=0;const no=(id,t)=>{if(bad++<15)console.log('✗',id,t);};
+const at=(fen,sq)=>{const g=new Chess();const r=fen.split(' ')[0].split('/')[8-sq[1]];let x=0;for(const c of r){if(/\d/.test(c)){x+=+c;continue;}if(x==='abcdefgh'.indexOf(sq[0]))return c;x++;}return null;};
+// взятия (cap1, cap2, cap3, think2 берут один список) проверяем все до одного движком, в трёх процессах
+const CAP=['cap1','cap2','cap3','think2'],SEEDS=F.CAP_SEEDS.split(' ').length,P=3,part=process.argv[3]===undefined?-1:+process.argv[3];
+const kids=part<0?[0,1,2].map(i=>new Promise(r=>{const c=require('child_process').spawn(process.execPath,[__filename,N,i]);let o='';c.stdout.on('data',d=>o+=d);c.stderr.on('data',d=>o+=d);c.on('close',x=>r({x,o}));})):[];
+for(const sk of part<0?F.GEN_SK:['cap1']){const seen=new Set(),eng=part>=0,M=eng?SEEDS:N;for(let s=eng?part:1;eng?s<M:s<=N;s+=eng?P:1){const seed=eng?s:s*7919+13,t0=Date.now(),t=F.genTask(sk,seed),id=sk+'#'+seed;slow=Math.max(slow,Date.now()-t0);all++;
+ if(!t){no(id,'не создано');continue;}if(JSON.stringify(t)!==JSON.stringify(F.genTask(sk,seed)))no(id,'номер даёт разные задания');seen.add(t.fen+t.q);
+ if(t.t==='find'){if(!t.ans.length||t.ans.some(a=>!/^[a-h][1-8]$/.test(a)))no(id,'ответ');
+  if(sk==='board2'){const want={'короля':'k','ферзя':'q','ладью':'r','слона':'b','коня':'n','пешку':'p'}[t.q.match(/(\S+)\.$/)[1]],c=at(t.fen,t.ans[0]),w=/бел/.test(t.q);if(!c||c.toLowerCase()!==want||(c===c.toUpperCase())!==w||(t.fen.split(' ')[0].match(new RegExp(c,'g'))||[]).length!==1)no(id,t.q);if(/чёрную (короля|ферзя|слона|коня)|белую (короля|ферзя|слона|коня)|(белого|чёрного) (ладью|пешку)/.test(t.q))no(id,'род слова: '+t.q);}
+  if(sk==='board3'){const g=new Chess();for(const a of t.ans){const p=g.get(a);if(!p||p.color!==(/бел/.test(t.q)?'w':'b')||!t.q.includes({k:'король',q:'ферзь',r:'ладьи',b:'слоны',n:'кони'}[p.type]))no(id,t.q);}}continue;}
+ if(t.t==='squares'){const c=at(t.fen,t.from);if(!c||{rook:'R',bishop:'B',queen:'Q',king:'K',knight:'N',pawn:'P'}[sk]!==c)no(id,'фигура');
+  // сверяем клетки с chess.js: добавляем королей в стороне, где они не мешают
+  if(sk!=='king'){const row=t.fen.split(' ')[0];let ok=0;for(const k of 'abcdefgh'.split('').flatMap(f=>[1,2,3,4,5,6,7,8].map(r=>f+r))){if(ok)break;if(at(t.fen,k))continue;const g=new Chess(t.fen);if(!g.put({type:'k',color:'w'},k))continue;const T=F.geomTargets(Object.fromEntries('abcdefgh'.split('').flatMap(f=>[1,2,3,4,5,6,7,8].map(r=>[f+r,at(t.fen,f+r)])).filter(x=>x[1])),t.from);if(T.includes(k)||g.in_check())continue;const ms=g.moves({square:t.from,verbose:true}).map(m=>m.to);if(new Set(ms).size!==T.length)continue;ok=1;if(!T.every(x=>ms.includes(x)))no(id,'клетки');}if(!ok)no(id,'клетки не совпали с правилами '+t.fen);}continue;}
+ const g=new Chess();if(!g.load(t.fen)){no(id,'позиция');continue;}if(new Chess(t.fen.replace(' w ',' b ')).in_check())no(id,'чёрный король уже под шахом');
+ if(t.goal==='list'&&(!CAP.includes(sk)||t.ans.length!==1))no(id,'ответ не один');
+ if(t.goal==='list'&&eng){const L=E.all(t.fen,{ms:60,margin:900}).list;const x=L.find(y=>y.u.slice(0,4)===t.ans[0]);if(!x||x.cp<L[0].cp-(x.cp>=500?150:30))no(id,`взятие не лучшее: ${t.ans[0]} ${x&&x.cp}, лучше ${L[0].u} ${L[0].cp} ${t.fen}`);const m=new Chess(t.fen).move(t.ans[0],{sloppy:true});if(!m||!m.captured)no(id,'не взятие');}
+ if(t.goal==='check'&&!g.moves().some(m=>/[+#]/.test(m)))no(id,'шаха нет');if(t.goal==='any'&&(!g.in_check()||!g.moves().length))no(id,'нет шаха или хода');}
+ if(!eng&&seen.size<(sk==='board3'?8:Math.min(N*.3,20)))no(sk,'мало разных: '+seen.size);}
+if(part>=0){if(bad)process.exitCode=1;console.log(`взятия, часть ${part}: ${all}, ошибок ${bad}`);}
+else Promise.all(kids).then(R=>{R.forEach(r=>{if(r.x){bad++;console.log('✗ '+r.o);}});if(bad)process.exitCode=1;console.log(bad?'gen FAIL: '+bad:`gen: ${all} новых заданий возможны и верны, все ${SEEDS} взятий подтвердил движок, дольше всего создавалось ${slow} мс`);});
