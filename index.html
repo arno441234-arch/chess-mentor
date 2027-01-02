@@ -158,6 +158,8 @@ td,th{padding:8px 6px;border-bottom:1px solid var(--line);text-align:left;font-s
 .clk b{font-size:26px;font-variant-numeric:tabular-nums}
 .clk.on{background:var(--band);color:#fff}
 .clk.low b{color:var(--bad)}.clk.on.low b{color:#ffb3ac}
+/* малышам крупнее */
+body[data-age=a]{font-size:19px}body[data-age=a] .q{font-size:25px}body[data-age=a] .btn{min-height:56px;font-size:20px}body[data-age=a] .opt{min-height:64px;font-size:21px}
 .pulse{animation:pls 1s infinite}
 @keyframes pls{50%{box-shadow:0 0 0 7px rgba(255,194,26,.55)}}
 @media(prefers-reduced-motion:reduce){.pulse{animation:none}}
@@ -180,12 +182,12 @@ addEventListener('error',function(e){var t=e.target;if(!t||t.tagName!=='SCRIPT'|
 if(n<2){sessionStorage.setItem('retry',n+1);setTimeout(function(){location.reload()},800*(n+1));return}
 sessionStorage.removeItem('retry');document.getElementById('app').innerHTML='<div class="card done-box"><h1>Связь слабая</h1><p>Сайт загрузился не полностью. Проверь интернет и нажми кнопку.</p><button class="btn" type="button" onclick="location.reload()">Попробовать ещё раз</button></div>'},true);
 </script>
-<script src="config.js?v=9"></script>
-<script src="supabase.js?v=9"></script>
-<script src="chess.js?v=9"></script>
-<script src="content.js?v=9"></script>
-<script src="content2.js?v=9"></script>
-<script src="engine.js?v=9"></script>
-<script src="app.js?v=9"></script>
+<script src="config.js?v=10"></script>
+<script src="supabase.js?v=10"></script>
+<script src="chess.js?v=10"></script>
+<script src="content.js?v=10"></script>
+<script src="content2.js?v=10"></script>
+<script src="engine.js?v=10"></script>
+<script src="app.js?v=10"></script>
 </body>
 </html>
