@@ -40,5 +40,6 @@ class H(SimpleHTTPRequestHandler):
 
 if __name__ == '__main__':
     print('Тестовый режим: http://localhost:%d  (остановить: Ctrl-C)' % PORT, flush=True)
+    ThreadingHTTPServer.request_queue_size = 128  # браузер открывает много соединений сразу
     try: ThreadingHTTPServer(('127.0.0.1', PORT), H).serve_forever()
     except KeyboardInterrupt: pass

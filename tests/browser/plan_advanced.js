@@ -55,6 +55,10 @@ const txt=async(pa,sel)=>((await pa.$(sel))?(await pa.textContent(sel)).trim().r
     await pa.click('#home-btn'); await pa.waitForTimeout(300); break;}
   if(await pa.$('#threat')){console.log('   партия открыта'); break;}
   let c=0; while(await pa.$('#q') && c<12){ c++;
+    // задачи по уровню: идём по подсказкам до конца линии
+    if((await txt(pa,'.panel .mute'))==='Задачи по твоему уровню'){ for(let z=0;z<8&&!(await pa.$('#next:not([hidden])'));z++){ await pa.waitForTimeout(900); for(let y=0;y<3;y++){ const h=await pa.$$eval('.board .hint',e=>e.length); if(h===2) break; const e=await pa.$('#hintb:not([hidden])'); if(e) await e.click(); await pa.waitForTimeout(80);} 
+        const h=await pa.$$eval('.board .hint',e=>e.map(x=>[x.dataset.sq,x.classList.contains('mv')])); if(h.length!==2) break; h.sort((a,b)=>b[1]-a[1]); await pa.click(`[data-sq=${h[0][0]}]`); await pa.click(`[data-sq=${h[1][0]}]`); await pa.waitForTimeout(150); if(await pa.$('#ctl .promo')) await pa.click('[data-c=q]'); await pa.waitForTimeout(400);} 
+      if(!(await pa.$('#next:not([hidden])'))){ console.log('✗ FAIL застрял на задаче:',await txt(pa,'#q'),await txt(pa,'#fb')); break; } await pa.click('#next'); await pa.waitForTimeout(200); continue; }
     // три раза «Подсказка» — потом ошибки показывают ответ; проще: нажимаем подсказку и ошибочные ходы не делаем; используем showAnswer через 3 неверных нажатия
     const tt=await pa.evaluate(()=>{const q=document.querySelector('.opt');return q?'quiz':document.querySelector('#chk')?'sq':'board';});
     if(tt==='quiz'){ const opts=await pa.$$('.opt'); for(const o of opts){ if(await pa.$('#next:not([hidden])')) break; if(!(await o.isDisabled())) {await o.click(); await pa.waitForTimeout(150);} } }

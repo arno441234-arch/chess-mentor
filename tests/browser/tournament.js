@@ -1,0 +1,29 @@
+// Турнирная партия, глубокий тренер, «Мои ошибки» из партии, продолжение после закрытия страницы
+const {chromium,txt,student,login,ok}=require('./_mock.js');
+const mv=async(pa,a,c)=>{await pa.click(`#bd [data-sq=${a}]`);await pa.click(`#bd [data-sq=${c}]`);};
+const store=pa=>pa.evaluate(()=>{for(let i=0;i<localStorage.length;i++){const v=localStorage.getItem(localStorage.key(i));if(v.includes('"placed"'))return JSON.parse(v);}});
+const from=(pa,f)=>pa.evaluate(f=>{const C=window.__C||(window.__C=Chess);window.Chess=function(x){return new C(x||f);};go('home');go('play');},f);
+(async()=>{const b=await chromium.launch();
+ const tour=async()=>{const pa=await login(await b.newContext({viewport:{width:1200,height:1000}}),'t@e.com',student());
+  await pa.evaluate(()=>go('play')); await pa.click('#md [data-v=tour]'); await pa.click('#tm [data-v="5"]'); await pa.click('#start'); await pa.waitForSelector('#ck-m'); ok((await txt(pa,'#ck-m')).includes('5:00'),'часы: '+await txt(pa,'#ck-m')); ok(!(await pa.$('#hint'))&&!(await pa.$('#undo'))&&!(await pa.$('#threat')),'нет подсказок и возврата хода');
+  await pa.click('#bd [data-sq=e1]'); ok(!(await pa.$('#bd .sel')),'фигура без ходов не считается тронутой');
+  await pa.click('#bd [data-sq=g1]'); await pa.click('#bd [data-sq=e2]'); ok(/Тронул — ходи/.test(await txt(pa,'#fb')),'тронул — ходи: '+await txt(pa,'#fb'));
+  await pa.click('#bd [data-sq=f3]'); ok(await pa.$eval('#press',e=>!e.disabled),'после хода нужно нажать на часы'); await pa.waitForTimeout(700); ok((await txt(pa,'#mn'))==='1'&&!(await txt(pa,'#nt')).match(/1\. Кf3 \S/),'соперник ждёт, пока часы не нажаты');
+  await pa.click('#press'); await pa.waitForFunction(()=>/1\. Кf3 \S/.test(document.querySelector('#nt').textContent),null,{timeout:6000}); ok(true,'запись партии: '+await txt(pa,'#nt'));
+  await pa.click('#resign'); await pa.click('#rs-yes'); ok(/сдался/.test(await txt(pa,'#fb')),'можно сдаться'); const s=await store(pa); ok(s.games.l===1&&s.tq===1,'поражение и турнирная партия записаны'); ok(!pa.errs.length,'ошибок страницы нет '+pa.errs);};
+ const deep=async()=>{const pa=await login(await b.newContext({viewport:{width:1200,height:1000}}),'c@e.com',student());
+  // связка: ферзь на e2 перед королём e1, ладья соперника придёт на e8. Простые правила этого не видят.
+  await from(pa,'r5k1/5ppp/8/8/8/8/3Q1PPP/4K3 w - - 0 1'); await pa.click('#start'); await pa.waitForTimeout(600); await mv(pa,'d2','e2'); await pa.waitForSelector('#c-undo',{timeout:4000}).catch(()=>{}); ok(!!(await pa.$('#c-undo'))&&/e8|a1/.test(await txt(pa,'#fb')),'тренер увидел удар на ход вперёд: '+await txt(pa,'#fb'));
+  await pa.click('#c-undo'); await mv(pa,'h2','h3'); await pa.waitForFunction(()=>/h3 \S/.test(document.querySelector('#nt').textContent)||document.querySelector('#c-undo'),null,{timeout:6000}); ok(!(await pa.$('#c-undo')),'хороший ход h3: тренер молчит');
+  ok(!pa.errs.length,'ошибок страницы нет '+pa.errs);};
+ const own=async()=>{const pa=await login(await b.newContext({viewport:{width:1200,height:1000}}),'o@e.com',student());
+  // упущенный мат: попадает в разбор и в «Мои ошибки»
+  await from(pa,'6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1'); await pa.click('#co [data-v="1"]'); await pa.click('#start'); await pa.waitForTimeout(700); await mv(pa,'h2','h3'); await pa.waitForFunction(()=>/h3 \S/.test(document.querySelector('#nt').textContent),null,{timeout:8000});
+  // доигрываем до конца: мат, если есть
+  for(let i=0;i<30&&!/победил|Ничья|ничья|мат\./.test(await txt(pa,'#fb'));i++){ const u=await pa.evaluate(()=>{const C=window.__C;const G={'♚':'k','♛':'q','♜':'r','♝':'b','♞':'n','♟':'p'};let f='';for(let r=8;r>0;r--){let e=0;for(const c of 'abcdefgh'){const x=document.querySelector(`#bd [data-sq=${c+r}] .pc`);if(!x){e++;continue;}if(e){f+=e;e=0;}const p=G[x.textContent[0]];f+=x.classList.contains('w')?p.toUpperCase():p;}if(e)f+=e;if(r>1)f+='/';}return Eng.best(f+' w - - 0 1',{ms:200}).then(r=>r.best);}); await mv(pa,u.slice(0,2),u.slice(2,4)); if(u[4]) await pa.click(`#ctl [data-c=${u[4]}]`); await pa.waitForTimeout(300); if(await pa.$('#c-keep')) await pa.click('#c-keep'); await pa.waitForTimeout(900); }
+  ok(/победил/.test(await txt(pa,'#fb')),'партия доиграна: '+await txt(pa,'#fb')); ok(/Был мат в 1 ход: Лd8#/.test(await txt(pa,'#rev')),'разбор: '+(await txt(pa,'#rev')).slice(0,150));
+  const s=await store(pa),o=Object.values(s.own); ok(o.some(x=>x.ans&&x.ans.includes('d1d8')),'промах стал задачей: '+JSON.stringify(o[0]||{}).slice(0,160));
+  await pa.evaluate(()=>{window.Chess=window.__C;go('puzzles');}); await pa.click('#z-own'); await pa.waitForSelector('#bd .pc'); ok(/Это твоя партия/.test(await txt(pa,'#q')),'задача из партии: '+await txt(pa,'#q')); await pa.waitForTimeout(100); await mv(pa,'d1','d8'); await pa.waitForSelector('#next:not([hidden])',{timeout:3000}).catch(()=>{}); ok(!!(await pa.$('#next:not([hidden])')),'решается: '+await txt(pa,'#q')+' | '+await txt(pa,'#fb')+' | '+await pa.$$eval('#bd .last',e=>e.map(x=>x.dataset.sq).join())); ok(!pa.errs.length,'ошибок страницы нет '+pa.errs);};
+ const resume=async()=>{const ctx=await b.newContext(); const pa=await login(ctx,'r@e.com',student()); await pa.evaluate(()=>go('play')); await pa.click('#start'); await mv(pa,'e2','e4'); await pa.waitForFunction(()=>/1\. e4 \S/.test(document.querySelector('#nt').textContent),null,{timeout:6000}); const n1=await txt(pa,'#nt');
+  await pa.reload(); await pa.waitForSelector('#b-cont, #t-play'); await pa.evaluate(()=>go('play')); await pa.click('#resume'); ok((await txt(pa,'#nt'))===n1,'страницу закрыли — партия продолжилась: '+n1); ok(!pa.errs.length,'ошибок страницы нет '+pa.errs);};
+ const R=await Promise.allSettled([tour(),deep(),own(),resume()]); R.forEach(r=>{if(r.status==='rejected')ok(false,r.reason.message.split('\n')[0]);}); await b.close();})();

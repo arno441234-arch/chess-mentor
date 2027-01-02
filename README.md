@@ -1,4 +1,4 @@
-# Шахматный наставник — сайт со входом по почте
+# ШахМатика (раньше «Шахматный наставник») — сайт со входом по почте
 
 Статический сайт (HTML + JS) с хранением прогресса в Supabase. Сборка не нужна.
 
@@ -6,6 +6,9 @@
 - `index.html`, `app.js` — страница и логика
 - `content.js`, `content2.js` — уроки, задания, дебюты
 - `chess.js` — правила шахмат (chess.js 0.10.3, лицензия BSD в `chess.js.LICENSE.txt`)
+- `engine.js` — собственный шахматный движок (соперник и тренер)
+- `puzzles.js` — 4300 задач из открытой базы [Lichess](https://database.lichess.org) (лицензия CC0)
+- `fonts/` — Nunito и Noto Sans Symbols 2 (лицензия OFL), `sw.js` — работа без интернета
 - `supabase.js` — клиент Supabase 2.120.0 (лицензия MIT в `supabase.js.LICENSE.txt`)
 - `config.js` — адрес и публичный ключ проекта Supabase
 - `supabase.sql` — таблица прогресса и правила доступа

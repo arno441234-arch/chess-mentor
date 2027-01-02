@@ -17,7 +17,7 @@ function addDays(n) { const d = new Date(); d.setDate(d.getDate() + n); return i
 function daysTo(iso) { if (!iso) return null; const [y, m, d] = iso.split('-').map(Number); const t = new Date(y, m - 1, d); const n = new Date(); n.setHours(0, 0, 0, 0); return Math.round((t - n) / 864e5); }
 
 // ============ хранение прогресса: аккаунт на сайте (Supabase) ============
-const BLANK = { v: 1, ts: 0, name: '', tour: '', placed: false, known: {}, les: {}, puz: 0, games: { w: 0, d: 0, l: 0 }, days: {}, auto: true, openAll: false, rep: {}, lvl: '', mins: 15, plan: null, sk: {}, weak: {} };
+const BLANK = { v: 1, ts: 0, name: '', tour: '', placed: false, known: {}, les: {}, puz: 0, games: { w: 0, d: 0, l: 0 }, days: {}, auto: true, openAll: false, rep: {}, lvl: '', mins: 15, plan: null, sk: {}, weak: {}, pz: { r: 0, n: 0, best: 0, h: {}, th: {}, seen: [] }, own: {}, storm: 0, snd: true, tq: 0, glvl: 1, gst: 0 };
 const fresh = () => JSON.parse(JSON.stringify(BLANK));
 let S = fresh(), writing = false, again = false, view = 'home', user = null;
 const CFG = window.CHESS_CONFIG || {};
@@ -118,6 +118,12 @@ function mergeProgress(a, b) {
     const x = (a.weak || {})[id], y = (b.weak || {})[id];
     r.weak[id] = !x ? y : !y ? x : (x.at || 0) >= (y.at || 0) ? x : y;
   }
+  // рейтинг задач: берём с устройства, где решено больше; решённые задачи и историю объединяем
+  const pa = Object.assign(fresh().pz, a.pz), pb = Object.assign(fresh().pz, b.pz), pm = pa.n >= pb.n ? pa : pb, po = pm === pa ? pb : pa;
+  r.pz = Object.assign({}, pm, { best: Math.max(pa.best || 0, pb.best || 0), h: Object.assign({}, po.h, pm.h), seen: [...new Set(po.seen.concat(pm.seen))].slice(-400) });
+  r.own = {};
+  for (const id of new Set(Object.keys(a.own || {}).concat(Object.keys(b.own || {})))) { const x = (a.own || {})[id], y = (b.own || {})[id]; r.own[id] = !x ? y : !y ? x : (x.at || 0) >= (y.at || 0) ? x : y; }
+  r.storm = Math.max(a.storm || 0, b.storm || 0); r.tq = Math.max(a.tq || 0, b.tq || 0);
   r.plan = mergePlan(a.plan, b.plan, nw === a);
   r.ts = Math.max(a.ts || 0, b.ts || 0);
   return r;
@@ -205,6 +211,8 @@ function mirrorTask(t) {
   return n;
 }
 function taskOf(id) {
+  if (id.startsWith('own#')) return ownTask(id.slice(4));
+  if (id.startsWith('lp#')) return PUZ_BY[id.slice(3)] ? puzTask(PUZ_BY[id.slice(3)]) : null;
   const mir = id.endsWith('~m'), base = mir ? id.slice(0, -2) : id, x = TASKS[base]; if (!x) return null;
   const t = mir ? mirrorTask(x.t) : x.t; if (!t) return null;
   return Object.assign({}, t, { _id: id });
@@ -212,6 +220,8 @@ function taskOf(id) {
 // Запоминаем результат каждого задания (кроме проверки уровня).
 function learnFrom(t, clean) {
   if (!t || !t._id) return;
+  if (t._id.startsWith('own#')) return ownLearn(t._id.slice(4), clean);
+  if (t._id.startsWith('lp#')) { ratePuz(t, clean); if (!clean) ownAdd(t._id.slice(3), { fen: t.fen, mv: t.mv, r: t.r, th: t.th }); return; }
   const base = t._id.replace(/~m$/, ''), sk = skillOf(base);
   const s = S.sk[sk] || (S.sk[sk] = { ok: 0, bad: 0 }); if (clean) s.ok++; else s.bad++; s.at = today();
   const w = S.weak[base];
@@ -226,6 +236,8 @@ function reviewSet(R, exclude) {
   const out = [], used = new Set(), perSkill = {};
   const add = id => { const base = id.replace(/~m$/, ''); if (out.length >= R || used.has(base) || exclude.has(skillOf(base)) && !S.weak[base] || !taskOf(id)) return false; used.add(base); out.push(id); perSkill[skillOf(base)] = (perSkill[skillOf(base)] || 0) + 1; return true; };
   const variant = (id, box) => (box >= 1 && mirrorTask(TASKS[id].t) ? id + '~m' : id);
+  // 0) свои ошибки: промахи из партий и нерешённые задачи — до половины разминки
+  ownDue().slice(0, Math.max(1, Math.floor(R / 2))).forEach(id => { if (out.length < R) out.push('own#' + id); });
   // 1) ошибки, которым пора повториться: сначала самые старые
   const td = today();
   Object.entries(S.weak).filter(([id, w]) => w.box < 4 && w.due <= td && TASKS[id]).sort((x, y) => x[1].due.localeCompare(y[1].due) || x[1].box - y[1].box)
@@ -257,16 +269,18 @@ function buildPlan() {
   const steps = [];
   const anyDone = Object.values(S.les).some(x => x.done) || Object.keys(S.known).length > 0;
   const R = anyDone ? Math.max(2, Math.round(N * 0.3)) : 0;
+  const Pz = knowsMate() ? Math.max(3, Math.round(N * 0.3)) : 0; // задачи по уровню — когда знает мат
   // новое: уроки по порядку, основы и мастерство по очереди
   const q1 = lessonQueue(1), q2 = track2Open() ? lessonQueue(2) : [];
   const fresh = []; let n = 0, a = 0, b = 0, t2 = dayNo % 2 === 1;
-  while (n < N - R && fresh.length < 3 && (a < q1.length || b < q2.length)) {
+  while (n < Math.max(1, N - R - Pz) && fresh.length < 3 && (a < q1.length || b < q2.length)) {
     const use2 = b < q2.length && (t2 || a >= q1.length); const id = use2 ? q2[b++] : q1[a++];
     fresh.push(id); n += lessonById(id).l.tasks.length; t2 = !use2;
   }
   const rev = reviewSet(fresh.length ? R : N, new Set(fresh));
-  if (rev.length) steps.push({ k: 'rev', ids: rev, mist: rev.some(id => S.weak[id.replace(/~m$/, '')]) });
+  if (rev.length) steps.push({ k: 'rev', ids: rev, mist: rev.some(id => id.startsWith('own#') || S.weak[id.replace(/~m$/, '')]) });
   fresh.forEach(id => steps.push({ k: 'les', id }));
+  if (Pz) steps.push({ k: 'pz', n: Pz });
   // дебют по памяти — когда пройдена ступень «Как начинать партию»
   if (modDoneId('opening') && OP.length) {
     const todo = OP.find(o => repOf(o.id).clean < 3);
@@ -275,7 +289,9 @@ function buildPlan() {
   }
   // партия через день: знает мат — партия с тренером; знает ходы — «пешечный бой»
   if (dayNo % 2 === 0 || !fresh.length) {
-    if (modDoneId('mate')) steps.push({ k: 'game' });
+    // за полтора месяца до турнира каждая вторая партия — турнирная: с часами и без подсказок
+    const dt = daysTo(S.tour), g = S.games.w + S.games.d + S.games.l;
+    if (modDoneId('mate')) steps.push({ k: dt !== null && dt >= 0 && dt <= 45 && g % 2 === 1 ? 'tgame' : 'game' });
     else if (modDoneId('moves')) steps.push({ k: 'pawns' });
   }
   if (!steps.length) steps.push({ k: 'rev', ids: reviewSet(N, new Set()), mist: true });
@@ -293,6 +309,8 @@ function stepInfo(st) {
   if (st.k === 'les') { const x = lessonById(st.id); return { ic: GL[x.m.icon.toLowerCase()] + VS, title: 'Новый урок: ' + x.l.title, sub: x.m.title + ' · ' + x.l.tasks.length + ' ' + plural(x.l.tasks.length, 'задание', 'задания', 'заданий') }; }
   if (st.k === 'op') { const o = OP.find(x => x.id === st.id) || OP[0]; return { ic: GL.p + VS, title: 'Дебют по памяти: ' + o.title, sub: o.side === 'w' ? 'Играешь белыми' : 'Играешь чёрными' }; }
   if (st.k === 'game') return { ic: GL.n + VS, title: 'Партия с тренером', sub: 'Думай перед каждым ходом' };
+  if (st.k === 'tgame') return { ic: GL.k + VS, title: 'Турнирная партия', sub: 'С часами, «тронул — ходи», без подсказок' };
+  if (st.k === 'pz') return { ic: GL.q + VS, title: 'Задачи по твоему уровню', sub: st.n + ' ' + plural(st.n, 'задача', 'задачи', 'задач') + ' · рейтинг ' + pzRate() };
   if (st.k === 'pawns') return { ic: GL.p + VS, title: 'Игра «Пешечный бой»', sub: 'Кто первым проведёт пешку в ферзи' };
   return { ic: '?', title: '', sub: '' };
 }
@@ -323,6 +341,16 @@ function continuePlan() {
       const n = res.filter(Boolean).length; planDone(); track('review_done', { n, of: tasks.length });
       doneBox(n, tasks.length, 'Разминка окончена!', 'С первой попытки: <b>' + n + '</b> из ' + tasks.length + '. Ошибки вернутся на повторение через день.', true);
     } });
+  } else if (st.k === 'pz') {
+    loadPuz().catch(() => null).then(ok => {
+      // без интернета задачи могут не загрузиться — тогда даём повторение уроков
+      if (!st.ids) { st.ids = ok ? pickPuz(st.n).map(x => 'lp#' + x.id) : reviewSet(st.n, new Set()); save(); }
+      const ts = st.ids.map(taskOf).filter(Boolean), r0 = pzRate(); go('run'); mark();
+      if (!ts.length) { planDone(); return go('home'); }
+      runTasks(ts, { title: 'Задачи по твоему уровню', mode: 'puzzle', start: pos ? pos.i : 0, res0: pos ? pos.res : [], done: res => {
+        const n = res.filter(Boolean).length; S.puz += n; planDone(); track('puzzles_done', { n, of: ts.length, r: S.pz.r });
+        doneBox(n, ts.length, 'Задачи решены!', 'С первой попытки: <b>' + n + '</b> из ' + ts.length + '. Рейтинг: ' + r0 + ' → <b>' + S.pz.r + '</b>', true); } });
+    });
   } else if (st.k === 'les') {
     const x = lessonById(st.id);
     if (pos && pos.i > 0) { go('run'); mark(); runLesson(x.mi, x.li, pos.i, pos.res); }
@@ -331,6 +359,7 @@ function continuePlan() {
     const o = OP.find(y => y.id === st.id) || OP[0];
     go('opening', o.id); mark();
   } else if (st.k === 'game' || st.k === 'pawns') { go('play', { mode: st.k === 'pawns' ? 'pawns' : 'normal', auto: true }); mark(); }
+  else if (st.k === 'tgame') { go('play', { tour: { min: 10, press: true }, lvl: S.glvl || 1, auto: true }); mark(); }
 }
 function doneBox(n, of, title, text, wasPlan) {
   app.innerHTML = `<div class="done-box card"><div class="st pop">${'★'.repeat(Math.max(1, Math.round(n / Math.max(1, of) * 3)))}</div>
@@ -503,10 +532,11 @@ function drawBoard(el, o) {
     if (fi === 0) inner += `<span class="co r">${r}</span>`;
     if (ri === 7) inner += `<span class="co f">${f}</span>`;
     const name = (pc ? pieceName(pc) + ' ' : '') + sq;
-    h += `<button type="button" class="sq ${light ? 'l' : 'd'} ${(o.cls && o.cls[sq]) || ''}" data-sq="${sq}" aria-label="${name}">${inner}</button>`;
+    h += `<button type="button" class="sq ${light ? 'l' : 'd'}${pc && o.drag && (pc === pc.toUpperCase() ? 'w' : 'b') === o.drag ? ' mv' : ''} ${(o.cls && o.cls[sq]) || ''}" data-sq="${sq}" aria-label="${name}">${inner}</button>`;
   }));
   el.innerHTML = h;
-  el.onclick = e => { const b = e.target.closest('.sq'); if (b && o.tap) o.tap(b.dataset.sq); };
+  el._tap = o.tap; el._drag = o.drag || '';
+  el.onclick = e => { const b = e.target.closest('.sq'); if (b && o.tap && Date.now() - drAt > 60) o.tap(b.dataset.sq); };
 }
 function pieceName(pc) { const t = pc.toLowerCase(), n = { k: 'король', q: 'ферзь', r: 'ладья', b: 'слон', n: 'конь', p: 'пешка' }[t], f = t === 'r' || t === 'p'; return (pc === pc.toUpperCase() ? (f ? 'белая ' : 'белый ') : (f ? 'чёрная ' : 'чёрный ')) + n; }
 
@@ -564,7 +594,7 @@ function runTasks(tasks, cfg) {
     const fb = (msg, cls) => { const e = $('#fb'); e.textContent = msg; e.className = 'fb ' + (cls || ''); if (msg && cls === 'bad') { e.classList.add('shake'); } };
     const finish = ok => {
       if (st.solved || st.failed) return;
-      if (ok) { st.solved = true; fb(pick(PRAISE) + (st.tries === 0 && cfg.mode !== 'test' ? ' +1 звезда' : ''), 'good'); $('#fb').classList.add('pop'); }
+      sound(ok ? 'ok' : 'bad'); if (ok) { st.solved = true; fb(pick(PRAISE) + (st.tries === 0 && cfg.mode !== 'test' ? ' +1 звезда' : ''), 'good'); $('#fb').classList.add('pop'); }
       else { st.failed = true; }
       res[i] = ok && st.tries === 0;
       if (cfg.mode === 'test') res[i] = ok;
@@ -686,7 +716,7 @@ function moveTask(t, h) {
     if (last) { c[last[0]] = (c[last[0]] || '') + ' last'; c[last[1]] = (c[last[1]] || '') + ' last'; }
     const k = checkSq(); if (k) c[k] = (c[k] || '') + ' check';
     if (sel) { c[sel] = 'sel'; if (lessonDots) g.moves({ square: sel, verbose: true }).forEach(m => c[m.to] = (c[m.to] || '') + (m.captured ? ' cap' : ' dot')); }
-    drawBoard(bd, { pos: parseFen(g.fen()), orient, cls: c, tap });
+    drawBoard(bd, { pos: parseFen(g.fen()), orient, cls: c, tap, drag: g.turn() });
   }
   let phase = 1, safeSet = null;
   // для «безопасного хода»: засчитываем ходы, после которых материал не теряется даже с учётом ответа соперника
@@ -714,7 +744,7 @@ function moveTask(t, h) {
     h.fb((t.hint ? t.hint + ' ' : '') + (full ? 'Сходи с синей клетки на синюю.' : 'Синяя клетка — этой фигурой нужно ходить.'), '');
   };
   function attempt(m) {
-    const mv = g.move(m); if (!mv) return;
+    const mv = g.move(m); if (!mv) return; sound(mv.captured ? 'cap' : 'move');
     const u = mv.from + mv.to + (mv.promotion || '');
     let ok = false, msg = t.hint || 'Не то. Подумай ещё!', warnSq = null;
     if (t.piece && mv.piece !== t.piece) { g.undo(); h.fb('В этом задании нужно сходить: ' + PN[t.piece] + '.', 'bad'); sel = null; draw(); return; }
@@ -833,8 +863,8 @@ const V = {
       </div>
       <h2>${finished ? 'Можно ещё' : 'Дополнительно — после занятия'}</h2>
       <div class="tools ${finished ? '' : 'locked'}">
-        <button class="tool" id="t-play" type="button"><span class="ic">${GL.n}${VS}</span><span><b>Играть с компьютером</b><span>Партия с тренером или «Пешечный бой»</span></span></button>
-        <button class="tool" id="t-puz" type="button"><span class="ic">${GL.q}${VS}</span><span><b>Задачи</b><span>6 заданий на повторение</span></span></button>
+        <button class="tool" id="t-play" type="button"><span class="ic">${GL.n}${VS}</span><span><b>Играть с компьютером</b><span>С тренером, турнирная с часами или «Пешечный бой»</span></span></button>
+        <button class="tool" id="t-puz" type="button"><span class="ic">${GL.q}${VS}</span><span><b>Задачи</b><span>${knowsMate() ? 'По твоему уровню, темы и «Штурм» · рейтинг ' + pzRate() : '6 заданий на повторение'}</span></span></button>
       </div>
       ${finished ? '' : '<p class="mute" style="margin-top:8px">Откроется, когда закончишь занятие на сегодня.</p>'}
       <div class="row" style="margin-top:22px">
@@ -946,7 +976,8 @@ const V = {
       $('#hm').onclick = () => go('home');
     } });
   },
-  puzzles() {
+  puzzles(a) {
+    if (a !== 'mix' && knowsMate()) return puzzleMenu();
     const pool = [];
     C.forEach(m => m.lessons.forEach(l => { if (S.known[m.id] || learned(l)) l.tasks.forEach((t, k) => { if (t.t !== 'quiz' || t.fen) pool.push(l.id + '#' + k); });
       if (S.known[m.id] || learned(l)) pool.push(...shuffle(Object.keys(TASKS).filter(id => id.startsWith(l.id + '#x'))).slice(0, 2)); }));
@@ -960,7 +991,7 @@ const V = {
       app.innerHTML = `<div class="done-box card"><div class="st pop">${'★'.repeat(Math.max(1, Math.round(n / set.length * 3)))}</div>
         <h1>Задачи решены!</h1><p class="big">С первой попытки: <b>${n}</b> из ${set.length}. Звёзд добавлено: ${n}.</p>
         <div class="row" style="justify-content:center"><button class="btn" id="more" type="button">Ещё задачи</button><button class="btn sec" id="hm" type="button">На главную</button></div></div>`;
-      $('#more').onclick = () => go('puzzles'); $('#hm').onclick = () => go('home');
+      $('#more').onclick = () => go('puzzles', 'mix'); $('#hm').onclick = () => go('home');
     } });
   },
   play(o) { playView(o); },
@@ -994,99 +1025,325 @@ function runLesson(mi, li, start, res0) {
   } });
 }
 
-// ============ игра с компьютером ============
-function evaluate(g) {
-  const b = g.board(); let s = 0;
-  for (let r = 0; r < 8; r++) for (let f = 0; f < 8; f++) {
-    const p = b[r][f]; if (!p) continue;
-    let v = VAL[p.type];
-    const cd = Math.max(Math.abs(f - 3.5), Math.abs(r - 3.5));
-    if (p.type === 'n' || p.type === 'b') v += (3.5 - cd) * 8;
-    if (p.type === 'p') { const adv = p.color === 'w' ? 6 - r : r - 1; v += adv * 6 + (f > 1 && f < 6 ? 6 : 0); }
-    if (p.type === 'q') v += (3.5 - cd) * 2;
-    s += p.color === 'w' ? v : -v;
+// ============ задачи по уровню (puzzles.js, база Lichess) ============
+// У ученика есть рейтинг задач S.pz.r, как в шахматах: решил — растёт, ошибся — падает. Задачи подбираются рядом с ним.
+const THEMES = { m1: 'Мат в 1 ход', m2: 'Мат в 2 хода', fk: 'Вилка', pn: 'Связка', sk: 'Сквозной удар', da: 'Открытое нападение', hg: 'Незащищённая фигура', tr: 'Поймай фигуру', br: 'Мат по последней линии', df: 'Отвлеки защитника', pr: 'Проведи пешку', eg: 'Эндшпиль', dm: 'Найди защиту' };
+const THEME_IC = { m1: 'k', m2: 'k', fk: 'n', pn: 'b', sk: 'b', da: 'r', hg: 'q', tr: 'q', br: 'r', df: 'q', pr: 'p', eg: 'k', dm: 'r' };
+let PUZ = null, puzWait = null; const PUZ_BY = {};
+const VER = (document.currentScript && /v=(\d+)/.exec(document.currentScript.src) || [0, '0'])[1];
+function loadPuz() {
+  if (PUZ) return Promise.resolve(PUZ);
+  return puzWait || (puzWait = new Promise((ok, no) => {
+    const s = document.createElement('script'); s.src = 'puzzles.js?v=' + VER;
+    s.onload = () => { PUZ = window.PUZ_RAW.trim().split('\n').map(l => { const [id, fen, mv, r, th] = l.split('|'); return PUZ_BY[id] = { id, fen: fen + ' 0 1', mv: mv.split(' '), r: +r, th: th.split(' ') }; }); window.PUZ_RAW = ''; ok(PUZ); };
+    s.onerror = () => { puzWait = null; s.remove(); no(new Error('puzzles')); };
+    document.head.appendChild(s);
+  }));
+}
+const knowsMate = () => modDoneId('mate');
+// Первый рейтинг — по числу пройденных уроков, дальше он сам быстро подстроится.
+function pzRate() { if (!S.pz.r) S.pz.r = Math.min(750, 420 + 10 * Object.values(S.les).filter(x => x.done).length + 25 * Object.keys(S.known).length); return S.pz.r; }
+function pickPuz(n, theme, skip) {
+  const r = pzRate(), seen = new Set(S.pz.seen.concat(skip || [])), out = [];
+  // каждая третья — на тему, которая пока получается хуже всего
+  const weak = Object.keys(S.pz.th).filter(t => S.pz.th[t][1] > 0 && THEMES[t]).sort((a, b) => S.pz.th[b][1] / (S.pz.th[b][0] + S.pz.th[b][1]) - S.pz.th[a][1] / (S.pz.th[a][0] + S.pz.th[a][1]))[0];
+  for (let i = 0; i < n; i++) {
+    const want = r - 170 + (n > 1 ? Math.round(170 * i / (n - 1)) : 100), th = theme || (i % 3 === 2 ? weak : null); let c = [];
+    for (let w = 50; w <= 1600 && c.length < 6; w *= 2) { c = PUZ.filter(p => Math.abs(p.r - want) <= w && !seen.has(p.id) && (!th || p.th.includes(th))); if (th && !theme && w > 400) break; }
+    if (!c.length) c = PUZ.filter(p => (!theme || p.th.includes(theme)) && !out.includes(p)); if (!c.length) break;
+    const p = pick(c); out.push(p); seen.add(p.id);
   }
-  return s;
+  return out;
 }
-function order(ms) { return ms.sort((a, b) => (b.captured ? VAL[b.captured] * 10 - VAL[a.piece] : 0) - (a.captured ? VAL[a.captured] * 10 - VAL[b.piece] : 0)); }
-function negamax(g, depth, alpha, beta) {
-  if (g.in_checkmate()) return -100000 - depth;
-  if (g.in_draw() || g.in_stalemate()) return 0;
-  if (depth === 0) { const e = evaluate(g); return g.turn() === 'w' ? e : -e; }
-  const ms = order(g.moves({ verbose: true }));
-  let best = -Infinity;
-  for (const m of ms) { g.move(m); const v = -negamax(g, depth - 1, -beta, -alpha); g.undo(); if (v > best) best = v; if (v > alpha) alpha = v; if (alpha >= beta) break; }
-  return best;
+function puzTask(p) {
+  const side = p.fen.split(' ')[1] === 'w' ? 'чёрных' : 'белых', n = p.mv.length / 2, th = p.th;
+  const q = th.includes('m1') ? 'мат в 1 ход' : th.includes('m2') ? 'мат в 2 хода' : 'найди лучший ход' + (n > 1 ? '. Здесь нужно ' + n + ' ' + plural(n, 'ход', 'хода', 'ходов') : '');
+  const main = th.find(t => THEMES[t] && !['m1', 'm2'].includes(t));
+  return { t: 'line', _id: 'lp#' + p.id, fen: p.fen, mv: p.mv, r: p.r, th, q: 'Ход ' + side + ': ' + q + '.', hint: main ? 'Тема: «' + THEMES[main].toLowerCase() + '».' : 'Посмотри на все шахи и взятия.' };
 }
-function bestMove(g, depth, noise) {
-  const ms = order(g.moves({ verbose: true })); let best = null, bv = -Infinity;
-  for (const m of ms) { g.move(m); const v = -negamax(g, depth - 1, -Infinity, Infinity) + (noise ? Math.random() * noise : 0); g.undo(); if (v > bv) { bv = v; best = m; } }
-  return best;
+function ratePuz(t, clean) {
+  const z = S.pz, r = pzRate(), k = z.n < 20 ? 48 : 24, e = 1 / (1 + Math.pow(10, (t.r - r) / 400));
+  z.r = Math.max(300, Math.round(r + k * ((clean ? 1 : 0) - e))); z.n++; z.best = Math.max(z.best || 0, z.r); z.h[today()] = z.r;
+  const id = t._id.slice(3); z.seen = z.seen.filter(x => x !== id).concat(id).slice(-400);
+  t.th.forEach(x => { const a = z.th[x] || (z.th[x] = [0, 0]); a[clean ? 0 : 1]++; });
 }
-function engineMove(g, lvl) {
-  const ms = g.moves({ verbose: true }); if (!ms.length) return null;
-  if (lvl === 1) { if (Math.random() < 0.5) return pick(ms); return bestMove(g, 1, 60); }
-  if (lvl === 2) return bestMove(g, 2, 25);
-  return bestMove(g, 3, 4);
+// ---- «Мои ошибки»: не решённые задачи и промахи из своих партий, повторяются через 1, 2, 4 и 7 дней ----
+function ownAdd(id, d) {
+  const w = S.own[id]; S.own[id] = Object.assign({}, d, { box: 0, due: addDays(1), at: Date.now(), n: (w ? w.n || 0 : 0) + 1 });
+  const ids = Object.keys(S.own); if (ids.length > 60) ids.sort((a, b) => (S.own[b].box >= 4) - (S.own[a].box >= 4) || S.own[a].at - S.own[b].at).slice(0, ids.length - 60).forEach(x => delete S.own[x]);
 }
+function ownTask(id) {
+  const o = S.own[id]; if (!o) return null;
+  if (o.mv) return Object.assign(puzTask({ id, fen: o.fen, mv: o.mv, r: o.r, th: o.th || [] }), { _id: 'own#' + id });
+  return { t: 'move', _id: 'own#' + id, own: true, q: 'Это твоя партия. Ты сыграл ' + o.was + '. Найди ход лучше!', fen: o.fen, goal: 'list', ans: o.ans, hint: o.why || 'Посмотри, что соперник может побить, и что можешь побить ты.' };
+}
+const ownDue = () => { const td = today(); return Object.keys(S.own).filter(k => S.own[k].box < 4 && S.own[k].due <= td).sort((a, b) => S.own[a].due.localeCompare(S.own[b].due)); };
+function ownLearn(id, clean) {
+  const o = S.own[id]; if (!o) return;
+  if (!clean) Object.assign(o, { box: 0, due: addDays(1), at: Date.now(), n: (o.n || 0) + 1 });
+  else if (isoD(new Date(o.at || 0)) !== today()) { o.box++; o.due = addDays(GAP[o.box] || 30); o.at = Date.now(); }
+}
+// Объяснение словами, чем плох ход: g — позиция после него, pv — лучший ответ соперника и продолжение (от движка).
+function whyBad(g, r) {
+  if (!r || !r.pv || !r.pv.length) return null;
+  const h = new Chess(g.fen()), me = h.turn() === 'w' ? 'b' : 'w', first = h.move(r.pv[0], { sloppy: true }); if (!first) return null;
+  const a = ruSan(first.san);
+  if (r.cp > Eng.MATE - 100) { const n = Math.ceil((Eng.MATE - r.cp) / 2); return { sq: first.to, from: first.from, big: 9999, text: 'соперник ответит ' + a + (n <= 1 ? ' — это мат!' : ' и поставит мат в ' + n + ' ' + plural(n, 'ход', 'хода', 'ходов') + '.') }; }
+  // что чужая дальнобойная фигура видит сквозь нашу
+  let line = '';
+  if ('bqr'.includes(first.piece) || first.promotion) {
+    const D = { b: [[1, 1], [1, -1], [-1, 1], [-1, -1]], r: [[1, 0], [-1, 0], [0, 1], [0, -1]] }; D.q = D.b.concat(D.r);
+    for (const [dx, dy] of D[first.promotion || first.piece] || []) { let x = FILES.indexOf(first.to[0]) + dx, y = +first.to[1] + dy, f = null;
+      while (x >= 0 && x < 8 && y > 0 && y < 9) { const sq = FILES[x] + y, p = h.get(sq); if (p) { if (p.color !== me) break; if (!f) { if (p.type === 'p') break; f = [p.type, sq]; } else { const A = f[0] === 'k' ? 1e4 : VAL[f[0]], Z = p.type === 'k' ? 1e4 : VAL[p.type]; if (p.type !== 'p') line = Z > A ? 'Это связка: ' + PN[f[0]] + ' на ' + f[1] + ' не может уйти, за ним ' + PN[p.type] + '.' : A > Z ? 'Это сквозной удар: ' + PN[f[0]] + ' уйдёт, и откроется ' + PN[p.type] + ' на ' + sq + '.' : ''; break; } } x += dx; y += dy; }
+      if (line) break; }
+  }
+  // считаем, что будет потеряно
+  let bal = 0, lost = null; const take = m => { if (!m || !m.captured) return; const v = VAL[m.captured]; if (m.color === me) bal += v; else { bal -= v; if (!lost || v > VAL[lost]) lost = m.captured; } };
+  take(first); for (const u of r.pv.slice(1, 6)) { const m = h.move(u, { sloppy: true }); if (!m) break; take(m); }
+  if (!lost || bal > -150) return line ? { sq: first.to, from: first.from, big: -bal, text: 'соперник ответит ' + a + '. ' + line } : null;
+  return { sq: first.to, from: first.from, big: -bal, text: 'соперник ответит ' + a + (line ? '. ' + line : first.captured === lost ? ' и заберёт ' + PNacc[lost] + '.' : ', и скоро ты потеряешь ' + PNacc[lost] + '.') };
+}
+// Задание «линия»: соперник ходит, ученик отвечает, и так до конца решения.
+TASK.line = (t, h) => {
+  const g = new Chess(t.fen), me = g.turn() === 'w' ? 'b' : 'w', bd = $('#bd'); let k = 0, sel = null, last = null, cls = {}, busy = true, hl = 0; const alive = () => $('#bd') === bd;
+  const draw = () => {
+    const c = Object.assign({}, cls); if (last) last.forEach(s => c[s] = (c[s] || '') + ' last');
+    if (g.in_check()) { const b = g.board(); for (let r = 0; r < 8; r++) for (let f = 0; f < 8; f++) { const p = b[r][f]; if (p && p.type === 'k' && p.color === g.turn()) c[FILES[f] + (8 - r)] = (c[FILES[f] + (8 - r)] || '') + ' check'; } }
+    if (sel) { c[sel] = 'sel'; g.moves({ square: sel, verbose: true }).forEach(m => c[m.to] = (c[m.to] || '') + (m.captured ? ' cap' : ' dot')); }
+    drawBoard(bd, { pos: parseFen(g.fen()), orient: me, cls: c, tap, drag: me });
+  };
+  const auto = () => { const m = g.move(t.mv[k++], { sloppy: true }); last = [m.from, m.to]; cls = {}; sel = null; sound(m.captured ? 'cap' : 'move'); draw(); return m; };
+  const show = () => { busy = true; const step = () => { if (!alive()) return; if (k >= t.mv.length) { h.finish(false); return; } auto(); setTimeout(step, 900); }; step(); };
+  h.hint = () => { if (busy) return; const u = t.mv[k]; cls = { [u.slice(0, 2)]: 'hint' }; if (hl++) cls[u.slice(2, 4)] = 'hint'; sel = null; draw(); h.fb(hl === 1 ? t.hint + ' Ходи фигурой на синей клетке.' : 'Сходи с синей клетки на синюю.', ''); };
+  function attempt(m) {
+    const v = g.move(m); if (!v) return; const u = v.from + v.to + (v.promotion || ''); last = [v.from, v.to]; sel = null; cls = {}; sound(v.captured ? 'cap' : 'move');
+    if (u === t.mv[k] || g.in_checkmate()) {
+      k = g.in_checkmate() ? t.mv.length : k + 1; draw(); if (k >= t.mv.length) { h.finish(true); return; }
+      busy = true; h.fb('Верно! Соперник отвечает…', 'good'); setTimeout(() => { if (!alive()) return; auto(); busy = false; h.fb('Теперь твой ход. Продолжай!', ''); }, 700); return;
+    }
+    busy = true; draw();
+    const mateQ = t.th.includes('m1') || t.th.includes('m2');
+    Promise.race([h.cfg.fast ? null : Eng.best(g.fen(), { ms: 250 }), new Promise(r => setTimeout(r, 900))]).then(r => {
+      if (!alive()) return; const w = r && whyBad(g, r);
+      const msg = w && w.big >= 150 ? 'Не лучший ход: ' + w.text : mateQ ? (g.in_check() ? 'Шах есть, но это ещё не решение. Ищи мат!' : 'Здесь есть мат. Проверь все шахи!') : 'Можно лучше! ' + t.hint;
+      if (w && w.big >= 150) { cls = { [w.from]: 'hint', [w.sq]: 'wrong' }; draw(); }
+      setTimeout(() => { if (!alive()) return; g.undo(); last = null; cls = {}; busy = false; draw(); }, h.cfg.fast ? 300 : 1300);
+      h.wrong(msg, show);
+    });
+  }
+  function tap(sq) {
+    if (busy || h.st.solved || h.st.failed) return; const p = g.get(sq);
+    if (sel) { const ms = g.moves({ square: sel, verbose: true }).filter(m => m.to === sq);
+      if (ms.length) { if (ms.some(m => m.promotion)) { const from = sel, w = me === 'w'; $('#ctl').innerHTML = promoHtml(w); $('#ctl').onclick = e => { const b = e.target.closest('[data-c]'); if (!b) return; $('#ctl').innerHTML = ''; $('#ctl').onclick = null; attempt({ from, to: sq, promotion: b.dataset.c }); }; return; } attempt({ from: sel, to: sq }); return; }
+      if (!(p && p.color === me)) { sel = null; draw(); h.fb(g.in_check() ? 'Королю шах! Сначала спаси короля.' : 'Так ходить нельзя.', 'bad'); return; } }
+    if (p && p.color === me) { sel = sq; cls = {}; draw(); }
+  }
+  draw(); setTimeout(() => { if (!alive()) return; auto(); busy = false; }, h.cfg.fast ? 250 : 700);
+};
+const promoHtml = white => `<p><b>Во что превратить пешку?</b></p><div class="promo">${['q', 'r', 'b', 'n'].map(c => `<button type="button" data-c="${c}" aria-label="${pieceName(white ? c.toUpperCase() : c)}" style="color:${white ? '#fff' : '#1d1d1d'};-webkit-text-stroke:1.2px #1d1d1d">${GL[c]}${VS}</button>`).join('')}</div>`;
+// Экран «Задачи»
+function puzzleMenu() {
+  const r = pzRate(), due = Object.keys(S.own).filter(k => S.own[k].box < 4).length;
+  app.innerHTML = `<h1>Задачи</h1>
+    <div class="stats"><div class="stat"><b>${r}</b><span>твой рейтинг задач</span></div><div class="stat"><b>${S.pz.best || r}</b><span>лучший рейтинг</span></div><div class="stat"><b>${S.storm || 0}</b><span>рекорд «Штурма»</span></div></div>
+    <div class="tools">
+      <button class="tool" id="z-go" type="button"><span class="ic">${GL.q}${VS}</span><span><b>Задачи по твоему уровню</b><span>6 задач: от лёгкой к трудной</span></span></button>
+      <button class="tool" id="z-own" type="button" ${due ? '' : 'disabled style="opacity:.5"'}><span class="ic">\u21BB</span><span><b>Мои ошибки</b><span>${due ? 'Ждут тебя: ' + due : 'Пока пусто. Отлично!'}</span></span></button>
+      <button class="tool" id="z-storm" type="button"><span class="ic">${GL.n}${VS}</span><span><b>Штурм</b><span>3 минуты, 3 ошибки. Сколько решишь?</span></span></button>
+      <button class="tool" id="z-mix" type="button"><span class="ic">${GL.p}${VS}</span><span><b>Повторение уроков</b><span>6 заданий из пройденного</span></span></button>
+    </div>
+    <h2>Выбери тему</h2>
+    <div class="path" id="z-th">${Object.keys(THEMES).map(t => { const a = S.pz.th[t] || [0, 0], n = a[0] + a[1]; return `<button type="button" class="mod" data-t="${t}"><span class="ic">${GL[THEME_IC[t]]}${VS}</span><span style="flex:1"><b>${THEMES[t]}</b><span class="mute" style="font-size:14px">${n ? 'Решено чисто: ' + a[0] + ' из ' + n : 'Ещё не решал'}</span></span></button>`; }).join('')}</div>
+    <div class="row" style="margin-top:20px"><button class="btn sec" id="hm" type="button">На главную</button></div>`;
+  $('#hm').onclick = () => go('home'); $('#z-mix').onclick = () => go('puzzles', 'mix');
+  $('#z-go').onclick = () => puzRun(null); $('#z-storm').onclick = stormView; $('#z-own').onclick = () => ownRun();
+  $('#z-th').onclick = e => { const b = e.target.closest('[data-t]'); if (b) puzRun(b.dataset.t); };
+}
+const noPuz = () => { app.innerHTML = '<div class="card done-box"><h1>Задачи не загрузились</h1><p>Проверь интернет и попробуй ещё раз.</p><button class="btn" id="hm" type="button">На главную</button></div>'; $('#hm').onclick = () => go('home'); };
+function puzRun(theme) {
+  loadPuz().then(() => { const r0 = pzRate(); go('run');
+    runTasks(pickPuz(6, theme).map(puzTask), { title: theme ? THEMES[theme] : 'Задачи по твоему уровню', mode: 'puzzle', done: res => {
+      const n = res.filter(Boolean).length; S.puz += n; markDay(); save(); track('puzzles_done', { n, of: res.length, r: S.pz.r, theme: theme || '' });
+      app.innerHTML = `<div class="done-box card"><div class="st pop">${'★'.repeat(Math.max(1, Math.round(n / res.length * 3)))}</div><h1>Задачи решены!</h1><p class="big">С первой попытки: <b>${n}</b> из ${res.length}. Рейтинг: ${r0} → <b>${S.pz.r}</b></p><div class="row" style="justify-content:center"><button class="btn" id="more" type="button">Ещё задачи</button><button class="btn sec" id="hm" type="button">Другие темы</button></div></div>`;
+      $('#more').onclick = () => puzRun(theme); $('#hm').onclick = () => go('puzzles'); } });
+  }).catch(noPuz);
+}
+function ownRun(ids) {
+  ids = ids || ownDue().concat(Object.keys(S.own).filter(k => S.own[k].box < 4 && S.own[k].due > today())).slice(0, 6);
+  const ts = ids.map(ownTask).filter(Boolean); if (!ts.length) return go('home'); go('run');
+  runTasks(ts, { title: 'Мои ошибки', mode: 'review', done: res => { const n = res.filter(Boolean).length; markDay(); save(); track('own_done', { n, of: res.length }); doneBox(n, res.length, 'Ошибки исправлены!', 'С первой попытки: <b>' + n + '</b> из ' + res.length + '. Они ещё вернутся на повторение, чтобы запомнить навсегда.', false); } });
+}
+// «Штурм»: 3 минуты или 3 ошибки, задачи от самых лёгких. На рейтинг не влияет.
+function stormView() {
+  loadPuz().then(() => {
+    go('run'); let n = 0, bad = 0, over = false; const end = Date.now() + 180000, used = new Set();
+    const left = () => Math.max(0, Math.ceil((end - Date.now()) / 1000));
+    const fin = () => { if (over) return; over = true; clearInterval(tm); const rec = n > (S.storm || 0); if (rec) S.storm = n; S.puz += Math.floor(n / 3); markDay(); save(); track('storm_end', { n, bad });
+      app.innerHTML = `<div class="done-box card"><div class="st pop">${'★'.repeat(Math.min(3, 1 + Math.floor(n / 8)))}</div><h1>${rec ? 'Новый рекорд!' : 'Штурм окончен!'}</h1><p class="big">Решено задач: <b>${n}</b>. Рекорд: ${S.storm || 0}</p><div class="row" style="justify-content:center"><button class="btn" id="more" type="button">Ещё раз</button><button class="btn sec" id="hm" type="button">К задачам</button></div></div>`; $('#more').onclick = stormView; $('#hm').onclick = () => go('puzzles'); };
+    const head = () => { const e = $('#st-h'); if (e) e.textContent = `${Math.floor(left() / 60)}:${String(left() % 60).padStart(2, '0')} · решено ${n} · ошибок ${bad} из 3`; };
+    const tm = setInterval(() => { if (!$('#st-h')) { clearInterval(tm); over = true; return; } head(); if (!left()) fin(); }, 250);
+    const next = () => {
+      if (over) return; if (!left() || bad >= 3) return fin();
+      const want = 400 + n * 28, c = PUZ.filter(p => Math.abs(p.r - want) < 90 && p.mv.length <= 4 && !used.has(p.id)); const p = pick(c.length ? c : PUZ); used.add(p.id);
+      const t = puzTask(p), st = { solved: false, failed: false, tries: 0 };
+      app.innerHTML = `<div class="lesson"><div><div class="board" id="bd"></div></div><div class="panel"><p class="mute" style="margin:0">Штурм</p><div class="q" id="st-h"></div><p class="big" id="q">${esc(t.q)}</p><div id="ctl"></div><div class="fb" id="fb" role="status"></div><div class="row"><button class="btn sec" id="quit" type="button">Закончить</button></div></div></div>`;
+      head(); $('#quit').onclick = fin;
+      const fb = (m, c) => { const e = $('#fb'); if (e) { e.textContent = m; e.className = 'fb ' + (c || ''); } };
+      TASK.line(t, { st, cfg: { fast: true, mode: 'storm' }, hint: null, fb, finish: ok => { if (st.solved || st.failed) return; st[ok ? 'solved' : 'failed'] = true; if (ok) { n++; sound('ok'); } setTimeout(next, ok ? 350 : 700); },
+        wrong: () => { if (st.failed) return; st.failed = true; bad++; sound('bad'); ownAdd(p.id, { fen: p.fen, mv: p.mv, r: p.r, th: p.th }); head(); fb('Ошибка! Эта задача вернётся на повторение.', 'bad'); setTimeout(next, 900); } });
+    };
+    next();
+  }).catch(noPuz);
+}
+// ============ звуки (без файлов, через Web Audio) ============
+let AC = null;
+function sound(k) {
+  if (S.snd === false) return;
+  try {
+    AC = AC || new (window.AudioContext || window.webkitAudioContext)(); if (AC.state === 'suspended') AC.resume();
+    const N = { move: [[190, 0, .05]], cap: [[150, 0, .05], [95, .04, .07]], ok: [[523, 0, .09], [659, .09, .09], [784, .18, .16]], bad: [[220, 0, .12], [175, .12, .18]], end: [[392, 0, .12], [523, .12, .12], [659, .24, .25]] }[k];
+    for (const [f, t, d] of N) { const o = AC.createOscillator(), v = AC.createGain(), s = AC.currentTime + t; o.type = k === 'move' || k === 'cap' ? 'triangle' : 'sine'; o.frequency.value = f; v.gain.setValueAtTime(.0001, s); v.gain.exponentialRampToValueAtTime(.16, s + .008); v.gain.exponentialRampToValueAtTime(.0001, s + d); o.connect(v); v.connect(AC.destination); o.start(s); o.stop(s + d + .02); }
+  } catch (e) {}
+}
+// ============ перетаскивание фигур (нажатиями тоже можно) ============
+let DR = null, drAt = 0;
+document.addEventListener('pointerdown', e => {
+  const q = e.target.closest && e.target.closest('.sq'), bd = q && q.closest('.board'); if (!bd || !bd._drag || e.button) return;
+  const pc = q.querySelector('.pc'); if (!pc || !pc.classList.contains(bd._drag)) return; DR = { bd, from: q.dataset.sq, x: e.clientX, y: e.clientY, id: e.pointerId, g: null };
+}, true);
+document.addEventListener('pointermove', e => {
+  if (!DR || e.pointerId !== DR.id) return;
+  if (!DR.g) {
+    if (Math.hypot(e.clientX - DR.x, e.clientY - DR.y) < 9) return;
+    const q = DR.bd.querySelector(`[data-sq="${DR.from}"]`), pc = q && q.querySelector('.pc'); if (!pc || !DR.bd._tap) { DR = null; return; }
+    const g = pc.cloneNode(true), b = q.getBoundingClientRect(); g.classList.add('ghost'); g.style.width = g.style.height = b.width * 1.15 + 'px'; g.style.fontSize = b.width * .95 + 'px'; document.body.appendChild(g); DR.g = g;
+    DR.bd._tap(DR.from); const q2 = DR.bd.querySelector(`[data-sq="${DR.from}"] .pc`); if (q2) q2.style.opacity = .25;
+  }
+  DR.g.style.transform = `translate(${e.clientX}px,${e.clientY}px) translate(-50%,-60%)`;
+}, true);
+const drEnd = e => {
+  if (!DR || e.pointerId !== DR.id) return; const d = DR; DR = null; if (!d.g) return; d.g.remove(); drAt = Date.now();
+  const q0 = d.bd.querySelector(`[data-sq="${d.from}"] .pc`); if (q0) q0.style.opacity = '';
+  const el = e.type === 'pointerup' && document.elementFromPoint(e.clientX, e.clientY), q = el && el.closest('.sq');
+  if (q && q.closest('.board') === d.bd && q.dataset.sq !== d.from && d.bd._tap) d.bd._tap(q.dataset.sq);
+};
+document.addEventListener('pointerup', drEnd, true); document.addEventListener('pointercancel', drEnd, true);
+
+// ============ игра с компьютером ============
+// Думает engine.js в фоновом потоке. Во время хода ребёнка он заранее оценивает все его ходы — поэтому тренер отвечает сразу.
 const PAWNS_FEN = '4k3/pppppppp/8/8/8/8/PPPPPPPP/4K3 w - - 0 1';
+const LEVELS = ['', 'Малыш', 'Пешка', 'Конь', 'Слон', 'Ладья', 'Ферзь', 'Король', 'Чемпион'];
+const gameKey = () => 'chess-game-' + (user ? user.id : '');
+const gameSaved = () => { try { const x = JSON.parse(localStorage.getItem(gameKey()) || 'null'); return x && x.date === today() && x.moves.length ? x : null; } catch (e) { return null; } };
 function playView(opts) {
-  const P = { color: 'w', lvl: 1, dots: true, coach: true, mode: (opts && opts.mode) || 'normal' };
-  let g = new Chess(), sel = null, last = null, thinking = false, over = false, hint = null, marks = {}, review = [], chance = null, warned = null;
+  opts = opts || {};
+  const P = { color: 'w', lvl: opts.lvl || S.glvl || 1, dots: true, coach: true, mode: opts.mode || 'normal', tour: opts.tour || null };
+  let g = new Chess(), fen0 = g.fen(), sel = null, last = null, thinking = false, over = false, hint = null, hintN = 0, marks = {}, review = [], chance = null, warned = null, warnedE = null;
+  let gid = 0, ana = null, blun = [], good = 0, seenN = 0, clock = null, timer = 0, touched = null, press = false;
+  const uciOf = m => m.from + m.to + (m.promotion || ''), hist = () => g.history({ verbose: true }).map(uciOf);
+  const vsRu = () => 'Сила: ' + LEVELS[P.lvl];
   function setup() {
+    clearInterval(timer); gid++;
+    const sv = gameSaved(), kind = P.tour ? 'tour' : P.mode, on = (a, b) => a === b ? 'on' : '';
     app.innerHTML = `<div class="card" style="max-width:680px">
       <h1>Игра с компьютером</h1>
+      ${sv ? '<div class="row" style="margin-bottom:14px"><button class="btn blue" id="resume" type="button">Продолжить начатую партию</button></div>' : ''}
       <p class="mute">Играй, как на турнире: думай перед каждым ходом. «Что хочет соперник? Что могу я? Не зеваю ли я?»</p>
-      <p><b>Игра</b></p><div class="lvl" id="md"><button type="button" data-v="normal" class="${P.mode === 'normal' ? 'on' : ''}">Обычная партия</button><button type="button" data-v="pawns" class="${P.mode === 'pawns' ? 'on' : ''}">Пешечный бой</button></div>
-      <p class="note" style="margin:6px 0 0">«Пешечный бой»: только пешки и короли. Кто первым проведёт пешку до последней горизонтали — победил.</p>
-      <p style="margin-top:14px"><b>Твой цвет</b></p><div class="lvl" id="col"><button type="button" data-v="w" class="on">Белые</button><button type="button" data-v="b">Чёрные</button></div>
-      <p style="margin-top:14px"><b>Сила компьютера</b></p><div class="lvl" id="lv"><button type="button" data-v="1" class="on">Малыш</button><button type="button" data-v="2">Ученик</button><button type="button" data-v="3">Мастер</button></div>
-      <p style="margin-top:14px"><b>Тренер рядом</b> <span class="note">— предупредит, если ты зеваешь фигуру или вилку, и разберёт партию</span></p><div class="lvl" id="co"><button type="button" data-v="1" class="on">Да</button><button type="button" data-v="0">Нет</button></div>
-      <p style="margin-top:14px"><b>Показывать, куда можно ходить</b></p><div class="lvl" id="dt"><button type="button" data-v="1" class="on">Да</button><button type="button" data-v="0">Нет, как на турнире</button></div>
+      <p><b>Игра</b></p><div class="lvl" id="md"><button type="button" data-v="normal" class="${on(kind, 'normal')}">Обычная партия</button><button type="button" data-v="tour" class="${on(kind, 'tour')}">Турнирная партия</button><button type="button" data-v="pawns" class="${on(kind, 'pawns')}">Пешечный бой</button></div>
+      <p class="note" style="margin:6px 0 0" id="md-t"></p>
+      <div id="tm-box"><p style="margin-top:14px"><b>Время каждому</b></p><div class="lvl" id="tm">${[5, 10, 15, 30].map(v => `<button type="button" data-v="${v}" class="${v === (P.tour ? P.tour.min : 10) ? 'on' : ''}">${v} минут</button>`).join('')}</div></div>
+      <p style="margin-top:14px"><b>Твой цвет</b></p><div class="lvl" id="col"><button type="button" data-v="w" class="${on(P.color, 'w')}">Белые</button><button type="button" data-v="b" class="${on(P.color, 'b')}">Чёрные</button></div>
+      <p style="margin-top:14px"><b>Сила компьютера</b> <span class="note">— от самого лёгкого к самому сильному</span></p><div class="lvl" id="lv">${LEVELS.slice(1).map((n, i) => `<button type="button" data-v="${i + 1}" class="${on(P.lvl, i + 1)}">${n}</button>`).join('')}</div>
+      <div id="tr-box"><p style="margin-top:14px"><b>Тренер рядом</b> <span class="note">— остановит, если ты зеваешь фигуру, вилку или связку, и разберёт партию</span></p><div class="lvl" id="co"><button type="button" data-v="1" class="${P.coach ? 'on' : ''}">Да</button><button type="button" data-v="0" class="${P.coach ? '' : 'on'}">Нет</button></div>
+      <p style="margin-top:14px"><b>Показывать, куда можно ходить</b></p><div class="lvl" id="dt"><button type="button" data-v="1" class="${P.dots ? 'on' : ''}">Да</button><button type="button" data-v="0" class="${P.dots ? '' : 'on'}">Нет, как на турнире</button></div></div>
       <div class="row" style="margin-top:20px"><button class="btn" id="start" type="button">Начать партию</button><button class="btn sec" id="hm" type="button">На главную</button></div></div>`;
+    const kindUi = k => { $('#tm-box').hidden = k !== 'tour'; $('#tr-box').hidden = k === 'tour';
+      $('#md-t').textContent = k === 'pawns' ? 'Только пешки и короли. Кто первым проведёт пешку до последней горизонтали — победил.' : k === 'tour' ? 'Всё как на настоящем турнире: часы, «тронул — ходи», ход назад вернуть нельзя, подсказок нет. Тренер молчит, а после партии делает разбор.' : 'Тренер помогает во время партии.'; };
     const grp = (id, fn) => $('#' + id).onclick = e => { const b = e.target.closest('button'); if (!b) return; $('#' + id).querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b)); fn(b.dataset.v); };
-    grp('md', v => P.mode = v); grp('col', v => P.color = v); grp('lv', v => P.lvl = +v); grp('dt', v => P.dots = v === '1'); grp('co', v => P.coach = v === '1');
-    $('#start').onclick = start; $('#hm').onclick = () => go('home');
+    let min = P.tour ? P.tour.min : 10;
+    grp('md', v => { P.mode = v === 'pawns' ? 'pawns' : 'normal'; P.tour = v === 'tour' ? { min } : null; kindUi(v); });
+    grp('tm', v => { min = +v; if (P.tour) P.tour.min = min; });
+    grp('col', v => P.color = v); grp('lv', v => P.lvl = +v); grp('dt', v => P.dots = v === '1'); grp('co', v => P.coach = v === '1');
+    kindUi(kind); $('#start').onclick = () => start(); $('#hm').onclick = () => go('home'); if (sv) $('#resume').onclick = () => start(sv);
   }
-  function start() {
-    track('game_start', { color: P.color, lvl: P.lvl, coach: P.coach, dots: P.dots, mode: P.mode });
-    g = new Chess(P.mode === 'pawns' ? PAWNS_FEN : undefined); sel = null; last = null; over = false; hint = null; marks = {}; review = []; chance = null; warned = null;
-    app.innerHTML = `<div class="lesson"><div><div class="board" id="bd"></div></div>
-      <div class="panel"><h1>${P.mode === 'pawns' ? 'Пешечный бой' : 'Партия'}</h1>${P.mode === 'pawns' ? '<p class="note">Проведи пешку до последней горизонтали раньше соперника. Короли тоже могут бить пешки!</p>' : ''}<p class="mute">Ты играешь ${P.color === 'w' ? 'белыми' : 'чёрными'} · ${['', 'Малыш', 'Ученик', 'Мастер'][P.lvl]}${P.coach ? ' · тренер рядом' : ''}</p>
+  const hints = () => P.dots && !P.tour;
+  function keepGame() { try { if (over) localStorage.removeItem(gameKey()); else localStorage.setItem(gameKey(), JSON.stringify({ date: today(), P, fen0, moves: hist(), review, blun, good, seenN, clock: clock && { w: clock.w, b: clock.b } })); } catch (e) {} }
+  function start(sv) {
+    if (sv) Object.assign(P, sv.P);
+    track(sv ? 'game_resume' : 'game_start', { color: P.color, lvl: P.lvl, coach: P.coach, dots: P.dots, mode: P.mode, tour: P.tour ? P.tour.min : 0 });
+    clearInterval(timer); gid++; g = new Chess(sv ? sv.fen0 : P.mode === 'pawns' ? PAWNS_FEN : undefined); fen0 = g.fen();
+    sel = null; last = null; over = false; thinking = false; press = false; touched = null; hint = null; hintN = 0; marks = {}; chance = null; warned = warnedE = null; ana = null;
+    review = sv ? sv.review : []; blun = sv ? sv.blun : []; good = sv ? sv.good : 0; seenN = sv ? sv.seenN : 0;
+    if (sv) for (const u of sv.moves) { const m = g.move(u, { sloppy: true }); if (m) last = [m.from, m.to]; }
+    clock = P.tour ? Object.assign({ w: P.tour.min * 6e4, b: P.tour.min * 6e4 }, sv && sv.clock, { t: Date.now() }) : null;
+    app.innerHTML = `<div class="lesson"><div>${clock ? '<div class="clk" id="ck-o"></div>' : ''}<div class="board" id="bd"></div>${clock ? '<div class="clk" id="ck-m"></div>' : ''}</div>
+      <div class="panel"><h1>${P.mode === 'pawns' ? 'Пешечный бой' : P.tour ? 'Турнирная партия' : 'Партия'}</h1>${P.mode === 'pawns' ? '<p class="note">Проведи пешку до последней горизонтали раньше соперника. Короли тоже могут бить пешки!</p>' : ''}<p class="mute">Ты играешь ${P.color === 'w' ? 'белыми' : 'чёрными'} · ${vsRu()}${P.tour ? ' · тронул — ходи' : P.coach ? ' · тренер рядом' : ''}</p>
       <div class="fb" id="fb" role="status"></div><div id="ctl"></div>
-      <div class="row"><button class="btn blue" id="threat" type="button">Что хочет соперник?</button><button class="btn sec" id="hint" type="button">Подсказка</button></div>
-      <div class="row" style="margin-top:10px"><button class="btn sec" id="undo" type="button">Вернуть ход</button><button class="btn sec" id="new" type="button">Новая партия</button></div>
+      ${P.tour ? `<div class="row"><button class="btn blue" id="press" type="button" disabled>Нажать на часы</button><button class="btn sec" id="resign" type="button">Сдаться</button></div>`
+        : `<div class="row"><button class="btn blue" id="threat" type="button">Что хочет соперник?</button><button class="btn sec" id="hint" type="button">Подсказка</button></div>
+      <div class="row" style="margin-top:10px"><button class="btn sec" id="undo" type="button">Вернуть ход</button><button class="btn sec" id="new" type="button">Новая партия</button></div>`}
       <p class="note" style="margin-top:14px">Ходов сделано: <span id="mn">0</span></p>
+      <details class="note"><summary style="min-height:32px;cursor:pointer">Запись партии</summary><div id="nt" style="font-size:16px;line-height:1.7"></div></details>
       <div id="rev"></div></div></div>`;
-    $('#hint').onclick = () => { if (over || thinking || g.turn() !== P.color) return; const m = bestMove(g, 2, 0); track('game_hint', { n: Math.floor(g.history().length / 2) + 1 }); if (m) { hint = [m.from, m.to]; marks = {}; draw(); say('Посмотри на подсвеченные клетки.'); } };
-    $('#threat').onclick = () => { track('threat', { n: Math.floor(g.history().length / 2) + 1 }); showThreats(); };
-    $('#undo').onclick = () => { if (thinking) return; track('game_undo', { n: Math.floor(g.history().length / 2) + 1 }); g.undo(); if (g.turn() !== P.color) g.undo(); over = false; last = null; sel = null; hint = null; marks = {}; $('#ctl').innerHTML = ''; draw(); say(''); scan(); };
-    $('#new').onclick = setup;
-    draw(); status();
-    if (P.color === 'b') compute(); else scan();
+    const bd = $('#bd');
+    if (P.tour) {
+      $('#press').onclick = pressClock;
+      $('#resign').onclick = () => { if (over) return; $('#ctl').innerHTML = '<p><b>Точно сдаёшься?</b> Соперник тоже может ошибиться!</p><div class="row" style="margin-bottom:10px"><button class="btn" id="rs-no" type="button">Играю дальше</button><button class="btn sec" id="rs-yes" type="button">Да, сдаюсь</button></div>'; $('#rs-no').onclick = () => { $('#ctl').innerHTML = ''; }; $('#rs-yes').onclick = () => { $('#ctl').innerHTML = ''; if (!over) endGame('Ты сдался. Посмотри разбор — там подсказки на будущее.', 'l'); }; };
+      timer = setInterval(() => { if ($('#bd') !== bd) return clearInterval(timer); tickClock(); }, 200);
+    } else {
+      $('#hint').onclick = askHint;
+      $('#threat').onclick = () => { track('threat', { n: moveNum() }); showThreats(); };
+      $('#undo').onclick = () => { if (thinking || $('#c-undo')) return; track('game_undo', { n: moveNum() }); g.undo(); if (g.turn() !== P.color) g.undo(); over = false; last = null; sel = null; hint = null; marks = {}; $('#ctl').innerHTML = ''; draw(); if (g.turn() !== P.color) return compute(); say(''); scan(); keepGame(); };
+      $('#new').onclick = setup;
+    }
+    draw(); status(); if (over) return;
+    if (sv) say('Продолжаем партию!', 'good');
+    if (g.turn() !== P.color) compute(); else scan();
   }
+  const moveNum = () => Math.floor(g.history().length / 2) + 1;
   const say = (m, c) => { const e = $('#fb'); if (e) { e.textContent = m; e.className = 'fb ' + (c || ''); } };
+  // ---- часы ----
+  const fmt = ms => { const s = Math.max(0, Math.ceil(ms / 1000)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
+  const running = () => over ? null : press ? P.color : g.turn(); // пока часы не нажаты, идёт твоё время
+  function tickClock() {
+    if (!clock || over) return; const now = Date.now(), r = running(); clock[r] -= now - clock.t; clock.t = now; showClock();
+    if (clock[r] <= 0) { const me = r === P.color, foe = me ? (P.color === 'w' ? 'b' : 'w') : P.color, can = g.board().flat().some(p => p && p.color === foe && p.type !== 'k');
+      press = false; const e = $('#press'); if (e) e.disabled = true;
+      endGame(!can ? 'Время вышло, но ставить мат нечем — ничья.' : me ? 'Твоё время вышло. На турнире это поражение — следи за часами!' : 'У соперника вышло время — ты победил!', !can ? 'd' : me ? 'l' : 'w'); }
+  }
+  function showClock() {
+    const o = P.color === 'w' ? 'b' : 'w', r = running(); [['#ck-o', o, 'Соперник'], ['#ck-m', P.color, 'Ты']].forEach(([id, c, n]) => { const e = $(id); if (e) { e.innerHTML = `<span>${n}</span><b>${fmt(clock[c])}</b>`; e.className = 'clk' + (r === c ? ' on' : '') + (clock[c] < 6e4 ? ' low' : ''); } });
+  }
+  function pressClock() { if (!press || over) return; tickClock(); if (over) return; press = false; $('#press').disabled = true; $('#press').classList.remove('pulse'); sound('move'); say(''); status(); if (!over) compute(); }
   function kingSq() { if (!g.in_check()) return null; const b = g.board(); for (let r = 0; r < 8; r++) for (let f = 0; f < 8; f++) { const p = b[r][f]; if (p && p.type === 'k' && p.color === g.turn()) return FILES[f] + (8 - r); } return null; }
   function draw() {
     const c = Object.assign({}, marks);
     if (last) { c[last[0]] = (c[last[0]] || '') + ' last'; c[last[1]] = (c[last[1]] || '') + ' last'; }
-    if (hint) { c[hint[0]] = 'hint'; c[hint[1]] = 'hint'; }
+    if (hint) hint.forEach(s => c[s] = 'hint');
     const k = kingSq(); if (k) c[k] = (c[k] || '') + ' check';
-    if (sel) { c[sel] = 'sel'; if (P.dots) g.moves({ square: sel, verbose: true }).forEach(m => c[m.to] = (c[m.to] || '') + (m.captured ? ' cap' : ' dot')); }
-    drawBoard($('#bd'), { pos: parseFen(g.fen()), orient: P.color, cls: c, tap });
-    const mn = $('#mn'); if (mn) mn.textContent = Math.ceil(g.history().length / 2);
+    if (sel) { c[sel] = 'sel'; if (hints()) g.moves({ square: sel, verbose: true }).forEach(m => c[m.to] = (c[m.to] || '') + (m.captured ? ' cap' : ' dot')); }
+    drawBoard($('#bd'), { pos: parseFen(g.fen()), orient: P.color, cls: c, tap, drag: over ? '' : P.color });
+    const mn = $('#mn'), h = g.history(); if (mn) mn.textContent = Math.ceil(h.length / 2);
+    const nt = $('#nt'); if (nt) { let s = ''; for (let i = 0; i < h.length; i += 2) s += `${i / 2 + 1}. ${esc(ruSan(h[i]))}${h[i + 1] ? ' ' + esc(ruSan(h[i + 1])) : ''}&nbsp; `; nt.innerHTML = s || 'Здесь появятся ходы — так их записывают на турнире.'; }
+    if (clock) showClock();
   }
-  // что было возможно перед ходом ребёнка — для разбора
+  // что было возможно перед ходом ребёнка: быстро — мат и взятия, в фоне — оценка всех ходов движком
   function scan() {
     chance = null; if (over || g.turn() !== P.color) return;
-    const mm = mateMoves(g); if (mm.length) { chance = { kind: 'mate', m: mm[0], fen: g.fen() }; return; }
+    const fen = g.fen(); if (P.mode === 'normal' && (!ana || ana.fen !== fen)) { const a = ana = { fen, list: null }; a.p = Eng.all(fen0, { ms: 450, margin: 300, moves: hist() }).then(r => { a.list = r.list; a.depth = r.depth; }, () => { a.list = []; }); }
+    const mm = mateMoves(g); if (mm.length) { chance = { kind: 'mate', m: mm[0], fen }; return; }
     let best = null;
     for (const m of g.moves({ verbose: true })) {
       if (!m.captured) continue;
       const gain = captureGain(g, m);
       if (gain >= 200 && (!best || gain > best.gain)) best = { m, gain };
     }
-    if (best) chance = { kind: 'take', m: best.m, gain: best.gain, fen: g.fen() };
+    if (best) chance = { kind: 'take', m: best.m, gain: best.gain, fen };
+  }
+  // подсказка в два шага: сначала какой фигурой, потом куда
+  function askHint() {
+    if (over || thinking || g.turn() !== P.color || $('#c-undo')) return; const id = gid, fen = g.fen(); track('game_hint', { n: moveNum() });
+    Eng.best(fen0, { ms: 300, moves: hist() }).then(r => { if (id !== gid || fen !== g.fen() || !r.best || !$('#bd')) return; const full = hintN === fen; hintN = fen; hint = full ? [r.best.slice(0, 2), r.best.slice(2, 4)] : [r.best.slice(0, 2)]; marks = {}; sel = null; draw(); say(full ? 'Сходи с синей клетки на синюю. А почему этот ход хороший?' : 'Подумай, куда пойти этой фигурой. Если трудно — нажми «Подсказка» ещё раз.'); });
   }
   function markFork(f) { f.ts.forEach(t => marks[t.sq] = 'wrong'); marks[f.r.from] = marks[f.r.to] = 'hint'; }
   function showThreats() {
@@ -1102,32 +1359,47 @@ function playView(opts) {
     else msg = 'Прямых угроз нет. Подумай: какую фигуру улучшить? Что атаковать?';
     draw(); say(msg, mm.length || ds.length || fk ? 'bad' : 'good'); if (S.auto) speak(msg);
   }
+  // сила соперника подстраивается: две победы подряд — сильнее, три поражения подряд — легче
+  function adapt(res) {
+    if (P.mode !== 'normal' || P.lvl !== (S.glvl || 1)) return '';
+    S.gst = res === 'w' ? Math.max(1, (S.gst || 0) + 1) : res === 'l' ? Math.min(-1, (S.gst || 0) - 1) : 0;
+    if (S.gst >= 2 && P.lvl < LEVELS.length - 1) { S.gst = 0; S.glvl = P.lvl + 1; return ' Две победы подряд! Следующий соперник сильнее: «' + LEVELS[S.glvl] + '».'; }
+    if (S.gst <= -3 && P.lvl > 1) { S.gst = 0; S.glvl = P.lvl - 1; return ' Следующий соперник будет полегче: «' + LEVELS[S.glvl] + '».'; }
+    return '';
+  }
   function endGame(msg, res) {
-    over = true;
+    over = true; clearInterval(timer); thinking = false; msg += adapt(res); sound('end');
     say(msg, res === 'w' ? 'good' : res === 'l' ? 'bad' : '');
-    if (P.mode === 'normal') S.games[res]++; markDay(); save(); if (S.auto) speak(msg);
-    track('game_end', { res, moves: g.history().length, lvl: P.lvl, color: P.color, coach: P.coach, review: review.length, mode: P.mode, pgn: g.pgn() });
+    if (P.mode === 'normal') S.games[res]++;
+    // свои промахи — в «Мои ошибки»: самые дорогие, не больше трёх за партию
+    const own = blun.slice().sort((a, b) => b.drop - a.drop).slice(0, 3); own.forEach((b, i) => ownAdd('g' + Date.now().toString(36) + i, { fen: b.fen, was: b.was, ans: b.ans, why: b.why })); blun = [];
+    if (P.tour) S.tq = (S.tq || 0) + 1;
+    markDay(); save(); keepGame(); if (S.auto) speak(msg); draw();
+    track('game_end', { res, moves: g.history().length, lvl: P.lvl, color: P.color, coach: P.coach, review: review.length, mode: P.mode, tour: P.tour ? P.tour.min : 0, good, of: seenN, pgn: g.pgn() });
     const wasPlan = planDone();
-    if (wasPlan) { $('#ctl').innerHTML = `<div class="row" style="margin-bottom:10px">${afterStepButtons(true)}</div>`; wireAfter(); }
-    if (P.mode === 'normal') showReview();
+    $('#ctl').innerHTML = `<div class="row" style="margin-bottom:10px">${wasPlan ? afterStepButtons(true) : '<button class="btn" id="again" type="button">Сыграть ещё</button><button class="btn sec" id="hm" type="button">На главную</button>'}</div>`; wireAfter(); const ag = $('#again'); if (ag) ag.onclick = setup;
+    const rs = $('#resign'); if (rs) rs.disabled = true;
+    if (P.mode === 'normal') showReview(own.length);
   }
   function status() {
     const lm = g.history({ verbose: true }).slice(-1)[0];
     if (P.mode === 'pawns' && lm && lm.promotion) { const youWin = lm.color === P.color; return endGame(youWin ? 'Твоя пешка стала ферзём — ты победил!' : 'Пешка соперника дошла первой. Сыграем ещё?', youWin ? 'w' : 'l'); }
     if (P.mode === 'pawns' && g.game_over() && !g.in_checkmate()) return endGame('Ничья — никто не провёл пешку.', 'd');
     if (g.game_over()) {
-      over = true; let msg, res;
+      let msg, res;
       if (g.in_checkmate()) { const youWin = g.turn() !== P.color; msg = youWin ? 'Мат! Ты победил!' : 'Тебе поставили мат. Ничего, в следующий раз получится!'; res = youWin ? 'w' : 'l'; }
-      else { msg = g.in_stalemate() ? 'Пат — ничья.' : g.insufficient_material() ? 'Ничья: мало фигур, чтобы поставить мат.' : 'Ничья.'; res = 'd'; }
+      else { msg = g.in_stalemate() ? 'Пат — ничья.' : g.insufficient_material() ? 'Ничья: мало фигур, чтобы поставить мат.' : g.in_threefold_repetition() ? 'Ничья: позиция повторилась три раза.' : 'Ничья.'; res = 'd'; }
       return endGame(msg, res);
     }
     if (g.in_check()) say(g.turn() === P.color ? 'Тебе шах! Спаси короля.' : 'Шах!', g.turn() === P.color ? 'bad' : 'good');
   }
-  function showReview() {
-    if (!P.coach) return;
+  function showReview(own) {
+    if (!P.coach && !P.tour) return;
     const el = $('#rev'); if (!el) return;
-    if (!review.length) { el.innerHTML = '<div class="card" style="margin-top:14px"><h2 style="margin-top:0">Разбор тренера</h2><p>Ты не зевал фигуры и не пропускал взятия. Отличная партия!</p></div>'; return; }
-    el.innerHTML = `<div class="card" style="margin-top:14px"><h2 style="margin-top:0">Разбор тренера</h2>
+    const head = seenN ? `<p class="big" style="margin-bottom:8px">Хороших ходов: <b>${good}</b> из ${seenN}</p>` : '';
+    if (!review.length) { el.innerHTML = `<div class="card" style="margin-top:14px"><h2 style="margin-top:0">Разбор тренера</h2>${head}<p>Ты не зевал фигуры и не пропускал взятия. Отличная партия!</p></div>`; return; }
+    el.innerHTML = `<div class="card" style="margin-top:14px"><h2 style="margin-top:0">Разбор тренера</h2>${head}
+      ${own ? '<p>' + (own === 1 ? 'Одна позиция из этой партии вернётся завтра' : own + ' позиции из этой партии вернутся завтра') + ' в разминке: исправишь свою ошибку.</p>' : ''}
       <p class="mute">Нажми на момент, чтобы увидеть его на доске.</p>
       <div class="opts">${review.map((r, k) => `<button type="button" class="opt" data-r="${k}" style="font-size:16px">Ход ${r.n}: ${esc(r.text)}</button>`).join('')}</div>
       <div class="row" style="margin-top:10px"><button class="btn sec" id="rv-back" type="button">Вернуть итог партии</button></div></div>`;
@@ -1135,28 +1407,43 @@ function playView(opts) {
       const b = e.target.closest('[data-r]'); if (!b) return; const r = review[+b.dataset.r];
       const c = {}; c[r.from] = 'hint'; c[r.to] = 'hint';
       drawBoard($('#bd'), { pos: parseFen(r.fen), orient: P.color, cls: c });
-      say(r.text, ''); if (S.auto) speak(r.text);
+      $('#bd').scrollIntoView({ block: 'nearest' }); say(r.text, ''); if (S.auto) speak(r.text);
     };
     $('#rv-back').onclick = () => { marks = {}; draw(); };
   }
   function compute() {
-    thinking = true; say('Компьютер думает…');
-    setTimeout(() => {
-      const m = engineMove(g, P.lvl); if (m) { g.move(m); last = [m.from, m.to]; }
-      thinking = false; say(''); marks = {}; draw(); status(); scan();
-    }, 350);
+    const id = gid, bd = $('#bd'), t0 = Date.now(); thinking = true; say('Компьютер думает…'); keepGame();
+    Eng.play(fen0, { lvl: P.lvl, moves: hist() }).catch(() => null).then(u => setTimeout(() => {
+      if (id !== gid || over || $('#bd') !== bd) return;
+      const m = (u && g.move(u, { sloppy: true })) || g.move(pick(g.moves())); if (m) { last = [m.from, m.to]; sound(m.captured ? 'cap' : 'move'); }
+      // соперник-компьютер тратит время, как человек: время с его часов списывается, а ждать не нужно
+      if (clock) { const o = P.color === 'w' ? 'b' : 'w'; tickClock(); if (over) return; clock[o] = Math.max(Math.min(clock[o], 2e4), clock[o] - P.tour.min * 6e4 / 45 * (0.3 + Math.random() * 1.2)); clock.t = Date.now(); }
+      thinking = false; touched = null; say(''); marks = {}; draw(); status(); if (!over) { scan(); keepGame(); }
+    }, Math.max(0, 350 - (Date.now() - t0))));
+  }
+  const pass = () => { status(); if (over) return; if (P.tour) { press = true; const b = $('#press'); b.disabled = false; b.classList.add('pulse'); say('Ход сделан. Нажми на часы!', ''); draw(); } else compute(); };
+  function warn(key, text, kept, mv, moveNo, fenBefore) {
+    thinking = false; draw(); say(text, 'bad'); sound('bad'); if (S.auto) speak(text);
+    track('coach_warn', { text, fen: fenBefore, mv: mv.from + mv.to, n: moveNo });
+    $('#ctl').innerHTML = `<div class="row" style="margin-bottom:10px"><button class="btn" id="c-undo" type="button">Вернуть ход и подумать</button><button class="btn sec" id="c-keep" type="button">Оставить ход</button></div>`;
+    $('#c-undo').onclick = () => { track('coach_undo', { n: moveNo }); $('#ctl').innerHTML = ''; g.undo(); last = null; marks = {}; draw(); say('Хорошо! Подумай ещё. Нажми «Что хочет соперник?», если нужно.', ''); scan(); };
+    $('#c-keep').onclick = () => { track('coach_keep', { n: moveNo }); $('#ctl').innerHTML = ''; if (key[0] === 'e' && key.length === 5) warnedE = key; else warned = key; review.push({ n: moveNo, fen: fenBefore, from: mv.from, to: mv.to, text: kept }); marks = {}; draw(); say(''); pass(); };
   }
   function makeMove(m) {
-    const before = chance, fenBefore = g.fen(), moveNo = Math.floor(g.history().length / 2) + 1;
-    const mv = g.move(m); if (!mv) return;
-    last = [mv.from, mv.to]; sel = null; hint = null; marks = {}; draw(); say('');
-    if (P.coach && !g.game_over() && !(P.mode === 'pawns' && mv.promotion)) {
+    const before = chance, fenBefore = g.fen(), moveNo = moveNum(), A = ana && ana.fen === fenBefore ? ana : null, id = gid;
+    const mv = g.move(m); if (!mv) return; if (clock) tickClock(); if (over) return;
+    last = [mv.from, mv.to]; sel = null; hint = null; marks = {}; sound(mv.captured ? 'cap' : 'move'); draw(); say('');
+    const coach = P.coach && !P.tour, calm = !g.game_over() && !(P.mode === 'pawns' && mv.promotion); let noted = false;
+    const note = (fen, a, b, text) => { noted = true; if (!review.some(r => r.fen === fen && r.text === text)) review.push({ n: moveNo, fen, from: a, to: b, text }); };
+    if ((P.coach || P.tour) && !g.game_over()) {
       // упущенная возможность
-      if (before && before.kind === 'mate' && !g.in_checkmate()) review.push({ n: moveNo, fen: fenBefore, from: before.m.from, to: before.m.to, text: 'Был мат в 1 ход: ' + ruSan(before.m.san) + '.' });
+      if (before && before.kind === 'mate') note(fenBefore, before.m.from, before.m.to, 'Был мат в 1 ход: ' + ruSan(before.m.san) + '.');
       else if (before && before.kind === 'take') {
         const got = mv.captured ? VAL[mv.captured] : 0;
-        if (got < before.gain - 100) review.push({ n: moveNo, fen: fenBefore, from: before.m.from, to: before.m.to, text: 'Можно было выиграть ' + PNacc[before.m.captured] + ': ' + ruSan(before.m.san) + '.' });
+        if (got < before.gain - 100) note(fenBefore, before.m.from, before.m.to, 'Можно было выиграть ' + PNacc[before.m.captured] + ': ' + ruSan(before.m.san) + '.');
       }
+    }
+    if (coach && calm) {
       // зевок после хода
       const gained = (mv.captured ? VAL[mv.captured] : 0) + (mv.promotion ? VAL[mv.promotion] - 100 : 0);
       const mm = mateMoves(g), ds = dangers(g).filter(d => d.loss - gained >= 200);
@@ -1168,39 +1455,60 @@ function playView(opts) {
       }
       const key = mm.length ? 'mate' : ds.length ? ds[0].sq + ds[0].p : fk ? 'fork' + fk.r.from + fk.r.to : null;
       if (key && key !== warned) {
+        judge(A, mv, fenBefore, moveNo, id, true);
         const text = fk ? 'Стоп! Соперник сделает ' + forkText(fk) + ' Спасти обе цели не получится.' : mm.length ? 'Стоп! После этого хода соперник поставит мат: ' + ruSan(mm[0].san) + '.' : 'Стоп! Соперник возьмёт ' + PNacc[ds[0].p] + ' на ' + ds[0].sq + (ds[0].back ? ' — ты отдашь больше, чем получишь.' : ' — ' + (['r', 'p'].includes(ds[0].p) ? 'она' : 'он') + ' без защиты.');
         if (fk) markFork(fk); else if (mm.length) marks[mm[0].to] = 'wrong'; else marks[ds[0].sq] = 'wrong';
-        draw(); say(text, 'bad'); if (S.auto) speak(text);
-        track('coach_warn', { text, fen: fenBefore, mv: mv.from + mv.to, n: moveNo });
-        $('#ctl').innerHTML = `<div class="row" style="margin-bottom:10px"><button class="btn" id="c-undo" type="button">Вернуть ход и подумать</button><button class="btn sec" id="c-keep" type="button">Оставить ход</button></div>`;
-        $('#c-undo').onclick = () => { track('coach_undo', { n: moveNo }); $('#ctl').innerHTML = ''; g.undo(); last = null; marks = {}; draw(); say('Хорошо! Подумай ещё. Нажми «Что хочет соперник?», если нужно.', ''); scan(); };
-        $('#c-keep').onclick = () => { track('coach_keep', { n: moveNo }); $('#ctl').innerHTML = ''; warned = key; review.push({ n: moveNo, fen: fenBefore, from: mv.from, to: mv.to, text: fk ? 'Этот ход позволил сделать ' + forkText(fk) : 'Этот ход оставил ' + (mm.length ? 'мат в 1 ход' : PNacc[ds[0].p] + ' под ударом') + '.' }); marks = {}; draw(); say(''); status(); if (!over) compute(); };
-        return;
+        return warn(key, text, fk ? 'Этот ход позволил сделать ' + forkText(fk) : 'Этот ход оставил ' + (mm.length ? 'мат в 1 ход' : PNacc[ds[0].p] + ' под ударом') + '.', mv, moveNo, fenBefore);
       }
       warned = key;
     }
-    status(); if (!over) compute();
+    if (!A || !calm) { if (A && g.in_checkmate()) { good++; seenN++; } return pass(); }
+    // глубокая проверка движком: связки, сквозные удары, комбинации — то, что простые правила не видят
+    if (P.tour) { judge(A, mv, fenBefore, moveNo, id, false, noted); return pass(); }
+    thinking = true;
+    judge(A, mv, fenBefore, moveNo, id, false, noted).then(w => {
+      if (id !== gid || over || !$('#bd')) return; thinking = false;
+      const key = w && 'e' + w.from + w.sq; if (!coach || !w || w.big < 200 || key === warnedE) return pass();
+      marks[w.from] = 'hint'; marks[w.sq] = 'wrong'; review = review.filter(r => r.eng !== fenBefore);
+      warn(key, 'Стоп! Подумай: ' + w.text, 'После этого хода ' + w.text, mv, moveNo, fenBefore);
+    });
+  }
+  // Оценка хода движком: считает хорошие ходы, собирает промахи для «Моих ошибок», возвращает объяснение грубой ошибки.
+  async function judge(A, mv, fenBefore, moveNo, id, warnedNow, noted) {
+    if (!A) return null; const after = g.fen(), u = uciOf(mv); await A.p; if (id !== gid || !A.list || !A.list.length) return null;
+    const L = A.list, top = L[0].cp, x = L.find(y => y.u === u); if (!x) return null; const drop = top - x.cp;
+    if (!A.cnt) { A.cnt = true; seenN++; if (drop < 60 && !warnedNow) good++; } // считаем только первую попытку
+    if (drop < 200 || top < -500 || (x.cp > 900 && top < Eng.MATE - 100)) return null;
+    const r = await Eng.best(after, { ms: 200 }); if (id !== gid) return null;
+    const w = whyBad(new Chess(after), r), ans = L.filter(y => y.cp >= top - 50).map(y => y.u), b = new Chess(fenBefore).move(L[0].u, { sloppy: true });
+    if (!w && top - x.cp < 250) return null;
+    const why = w ? 'После ' + ruSan(mv.san) + ' ' + w.text : '';
+    if (ans.length <= 5 && !blun.some(y => y.fen === fenBefore)) blun.push({ fen: fenBefore, was: ruSan(mv.san), ans, drop, why });
+    if (!warnedNow && !noted && b) { review.push({ n: moveNo, fen: fenBefore, from: b.from, to: b.to, eng: fenBefore, text: (w ? 'После ' + ruSan(mv.san) + ' ' + w.text + ' ' : '') + 'Лучше было ' + ruSan(b.san) + '.' }); keepGame(); }
+    return w;
   }
   function tap(sq) {
-    if (over || thinking || g.turn() !== P.color || $('#c-undo')) return;
+    if (over || thinking || press || g.turn() !== P.color || $('#c-undo')) return;
     const p = g.get(sq);
     if (sel) {
       const ms = g.moves({ square: sel, verbose: true }).filter(m => m.to === sq);
       if (ms.length) {
         if (ms.some(m => m.promotion)) {
           const from = sel, white = P.color === 'w';
-          $('#ctl').innerHTML = `<p><b>Во что превратить пешку?</b></p><div class="promo">${['q', 'r', 'b', 'n'].map(c => `<button type="button" data-c="${c}" style="color:${white ? '#fff' : '#1d1d1d'};-webkit-text-stroke:1.2px #1d1d1d">${GL[c]}${VS}</button>`).join('')}</div>`;
+          $('#ctl').innerHTML = promoHtml(white);
           $('#ctl').onclick = e => { const b = e.target.closest('[data-c]'); if (!b) return; $('#ctl').innerHTML = ''; $('#ctl').onclick = null; makeMove({ from, to: sq, promotion: b.dataset.c }); };
           return;
         }
         makeMove({ from: sel, to: sq }); return;
       }
+      if (touched && sq !== sel) { say('Тронул — ходи! Ты уже взялся за ' + PNacc[g.get(touched).type] + ' на ' + touched + '. Сделай ход этой фигурой.', 'bad'); return; }
       if (p && p.color === P.color) { sel = sq; draw(); return; }
       sel = null; draw(); say(g.in_check() ? 'Королю шах! Сначала спаси короля.' : 'Так ходить нельзя.', 'bad'); return;
     }
-    if (p && p.color === P.color) { sel = sq; marks = {}; draw(); }
+    if (p && p.color === P.color) { sel = sq; marks = {}; hint = null; if (P.tour && g.moves({ square: sq }).length) touched = sq; draw(); if (P.tour && !touched) { sel = null; say('Эта фигура сейчас ходить не может. Выбери другую.', ''); draw(); } }
   }
-  if (opts && opts.auto) start(); else setup();
+  const sv = opts.auto && gameSaved();
+  if (opts.auto) start(sv && sv.P.mode === P.mode && !!sv.P.tour === !!P.tour ? sv : null); else setup();
 }
 
 // ============ дебюты ============
@@ -1313,6 +1621,18 @@ function openingPractice(o) {
 }
 
 // ============ для родителей ============
+// Отчёт о задачах: рейтинг по дням, сильные и слабые темы, очередь ошибок
+function puzReport() {
+  const z = S.pz, days = Object.keys(z.h).sort().slice(-30), own = Object.values(S.own);
+  const wait = own.filter(x => x.box < 4).length, fixed = own.length - wait;
+  const q = `<p class="mute">«Мои ошибки» (промахи из партий и нерешённые задачи): ждут повторения <b>${wait}</b>, выучено <b>${fixed}</b>. Турнирных партий сыграно: <b>${S.tq || 0}</b>. Рекорд «Штурма»: <b>${S.storm || 0}</b>.</p>`;
+  if (!z.n) return '<p class="mute">Задачи по уровню откроются, когда ребёнок пройдёт ступень про мат.</p>' + q;
+  const v = days.map(d => z.h[d]), lo = Math.min(...v) - 20, hi = Math.max(...v) + 20, W = 320, H = 90, X = i => days.length < 2 ? W / 2 : 6 + i * (W - 12) / (days.length - 1), Y = y => H - 6 - (y - lo) / (hi - lo) * (H - 12);
+  const line = days.length > 1 ? `<svg viewBox="0 0 ${W} ${H}" style="width:100%;max-width:420px;display:block" role="img" aria-label="Рейтинг задач: было ${v[0]}, стало ${v[v.length - 1]}"><polyline points="${v.map((y, i) => X(i).toFixed(1) + ',' + Y(y).toFixed(1)).join(' ')}" fill="none" stroke="var(--band)" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/><circle cx="${X(v.length - 1)}" cy="${Y(v[v.length - 1])}" r="5" fill="var(--acc)"/></svg><p class="note">За ${days.length} ${plural(days.length, 'день', 'дня', 'дней')} с задачами: ${v[0]} → ${v[v.length - 1]}</p>` : '';
+  const th = Object.keys(z.th).filter(t => THEMES[t]).map(t => [t, z.th[t][0], z.th[t][0] + z.th[t][1]]).sort((a, b) => a[1] / a[2] - b[1] / b[2]);
+  return `<p class="big">Рейтинг задач: <b>${z.r}</b> <span class="mute" style="font-size:16px">(лучший ${z.best}, решал ${z.n} ${plural(z.n, 'задачу', 'задачи', 'задач')})</span></p>${line}
+    <div class="scroll"><table><thead><tr><th>Тема</th><th>Чисто</th></tr></thead><tbody>${th.map(x => `<tr><td>${THEMES[x[0]]}</td><td>${x[1]} из ${x[2]}</td></tr>`).join('')}</tbody></table></div>${q}`;
+}
 function parentView() {
   const d = daysTo(S.tour);
   const allL = C.reduce((s, m) => s + m.lessons.length, 0);
@@ -1325,7 +1645,7 @@ function parentView() {
       <div class="card">
         <h2 style="margin-top:0">Занятие на сегодня</h2>
         ${(() => { const p = ensurePlan(); return `<ol class="plan">${p.steps.map((st, k) => '<li>' + (p.done[k] ? '✓ ' : '') + esc(stepInfo(st).title) + ' <span class="mute">— ' + esc(stepInfo(st).sub) + '</span></li>').join('')}</ol>`; })()}
-        <p class="mute">Каждый день наставник сам составляет занятие: около 70% — новые уроки по порядку, около 30% — разминка: задания, в которых ребёнок ошибался, и похожие на них. Ошибка возвращается через 1, 2, 4 и 7 дней; решил чисто 4 раза — выучено. Игра и задачи открываются после занятия.</p>
+        <p class="mute">Каждый день наставник сам составляет занятие: новые уроки по порядку и разминка — задания, в которых ребёнок ошибался, и похожие на них. Когда ребёнок узнал, что такое мат, добавляются задачи точно по его уровню. Ошибка возвращается через 1, 2, 4 и 7 дней; решил чисто 4 раза — выучено. Игра и задачи открываются после занятия.</p>
         <h2>В чём трудности</h2>
         ${(() => { const ws = weakSkills().slice(0, 6); const q = Object.values(S.weak).filter(w => w.box < 4).length;
           return ws.length ? `<div class="scroll"><table><thead><tr><th>Тема</th><th>Чисто</th><th>С ошибкой</th></tr></thead><tbody>${ws.map(k => { const x = lessonById(k); return `<tr><td>${esc(x ? x.m.title + ' · ' + x.l.title : k)}</td><td>${S.sk[k].ok}</td><td>${S.sk[k].bad}</td></tr>`; }).join('')}</tbody></table></div><p class="mute">Заданий ждут повторения: <b>${q}</b>.</p>` : '<p class="mute">Пока ошибок нет — или занятий ещё не было.</p>'; })()}
@@ -1335,7 +1655,8 @@ function parentView() {
           <li>Каждый день — «Занятие на сегодня» (${S.mins || 15} минут). Чтобы успеть к турниру, нужно проходить ${perDay ? '<b>' + perDay + ' ' + plural(perDay, 'урок', 'урока', 'уроков') + '</b>' : 'один урок'} в день. Если не успеваете — увеличьте время занятия в настройках.</li>
           <li>В партиях держите включённым «Тренер рядом»: он останавливает при зевке и после партии показывает разбор. Разберите его вместе с ребёнком.</li>
           <li>Учите дебюты по одному: сначала «Итальянская партия» за белых и «Чёрными против 1.e4», потом остальные.</li>
-          <li>2–3 раза в неделю — партия с компьютером. Начните с уровня «Малыш», когда ребёнок выигрывает уверенно — «Ученик».</li>
+          <li>2–3 раза в неделю — партия с компьютером. Уровней восемь, от «Малыша» до «Чемпиона»: после двух побед подряд соперник сам становится сильнее, после трёх поражений — легче.</li>
+          <li>За полтора месяца до турнира в занятиях появляются турнирные партии: с часами, «тронул — ходи», без подсказок.</li>
           <li>За неделю до турнира — только повторение: задачи дня, мат в один ход, правила турнира, партии без подсказок ходов.</li>
           <li>Лучше каждый день понемногу, чем один раз долго. Хвалите за старание, а не только за победы.</li>
         </ul>
@@ -1344,6 +1665,8 @@ function parentView() {
           ${C.map(m => { const dn = m.lessons.filter(l => S.les[l.id] && S.les[l.id].done).length; const st = m.lessons.reduce((s, l) => s + ((S.les[l.id] && S.les[l.id].stars) || 0), 0); const mx = m.lessons.reduce((s, l) => s + l.tasks.length, 0);
             return `<tr><td>${esc(m.title)}</td><td>${S.known[m.id] ? 'знает по проверке' : dn + ' из ' + m.lessons.length}</td><td>${st} из ${mx}</td></tr>`; }).join('')}
         </tbody></table></div>
+        <h2>Задачи и ошибки</h2>
+        ${puzReport()}
         <h2>Дебюты</h2>
         <div class="scroll"><table><thead><tr><th>Дебют</th><th>Без ошибок</th><th>Всего раз</th></tr></thead><tbody>
           ${OP.map(o => { const r = repOf(o.id); return `<tr><td>${esc(o.title)}</td><td>${Math.min(3, r.clean)} из 3${r.clean >= 3 ? ' · выучен' : ''}</td><td>${r.runs}</td></tr>`; }).join('')}
@@ -1363,6 +1686,7 @@ function parentView() {
         <div class="field"><label for="p-mins">Время занятия в день</label><select id="p-mins">${[10, 15, 20, 30].map(v => `<option value="${v}" ${(S.mins || 15) === v ? 'selected' : ''}>${v} минут</option>`).join('')}</select></div>
         <div class="field"><label for="p-lvl">Подсказки</label><select id="p-lvl"><option value="zero" ${S.lvl === 'zero' ? 'selected' : ''}>Новичок: подсказка сразу после ошибки</option><option value="test" ${S.lvl !== 'zero' ? 'selected' : ''}>Обычно: подсказка по кнопке</option></select></div>
         <div class="field"><label for="p-auto">Озвучка уроков и заданий</label><select id="p-auto"><option value="1" ${S.auto ? 'selected' : ''}>Читать вслух автоматически</option><option value="0" ${S.auto ? '' : 'selected'}>Только по кнопке «Слушать»</option></select></div>
+        <div class="field"><label for="p-snd">Звуки ходов</label><select id="p-snd"><option value="1" ${S.snd === false ? '' : 'selected'}>Включены</option><option value="0" ${S.snd === false ? 'selected' : ''}>Выключены</option></select></div>
         <div class="field"><label for="p-open">Доступ к ступеням</label><select id="p-open"><option value="0" ${S.openAll ? '' : 'selected'}>По порядку (рекомендуется)</option><option value="1" ${S.openAll ? 'selected' : ''}>Открыть все ступени</option></select></div>
         <div class="row" style="margin-top:10px"><button class="btn sec" id="p-test" type="button">Пройти проверку уровня заново</button></div>
         <div class="row" style="margin-top:10px"><button class="btn sec" id="p-reset" type="button">Сбросить весь прогресс</button></div>
@@ -1377,6 +1701,7 @@ function parentView() {
   $('#p-auto').onchange = e => { S.auto = e.target.value === '1'; save(); };
   $('#p-mins').onchange = e => { S.mins = +e.target.value; if (S.plan && !S.plan.done.some(Boolean)) S.plan = null; save(); parentView(); };
   $('#p-lvl').onchange = e => { S.lvl = e.target.value; save(); };
+  $('#p-snd').onchange = e => { S.snd = e.target.value === '1'; save(); sound('move'); };
   $('#p-open').onchange = e => { S.openAll = e.target.value === '1'; save(); };
   $('#p-test').onclick = () => go('test');
   $('#p-log').onclick = showLog;
@@ -1512,7 +1837,11 @@ function importFromLink() {
   go('home');
   alert('Прогресс перенесён: пройдено уроков — ' + after + (after > before ? ' (добавлено ' + (after - before) + ')' : '') + '.');
 }
+// Сайт открывается и без интернета: файлы сохраняет sw.js, прогресс отправится, когда связь вернётся.
+if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) window.addEventListener('load', () => navigator.serviceWorker.register('sw.js?v=' + VER).catch(() => {}));
 async function boot() {
+  if (window.noBoot) return; // какой-то файл не загрузился: index.html сам попробует ещё раз
+  try { sessionStorage.removeItem('retry'); } catch (e) {}
   if (!sb) {
     app.innerHTML = '<div class="card"><h1>Сайт ещё не подключён к серверу</h1><p>В файле config.js нужно указать адрес и ключ проекта Supabase. Инструкция — в файле README.md.</p></div>';
     return;

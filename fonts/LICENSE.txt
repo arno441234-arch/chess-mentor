@@ -1,0 +1,4 @@
+Nunito — Copyright 2014 The Nunito Project Authors (https://github.com/googlefonts/nunito)
+Noto Sans Symbols 2 — Copyright 2022 The Noto Project Authors (https://github.com/notofonts/symbols)
+Оба шрифта распространяются по лицензии SIL Open Font License 1.1: https://openfontlicense.org
+pieces.woff2 — часть Noto Sans Symbols 2: только шахматные фигуры и несколько значков.
